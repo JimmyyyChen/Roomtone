@@ -107,9 +107,8 @@ final class LivingRoomScene: NSObject {
     private let partyRig = SCNNode()
     private var partyLights: [SCNNode] = []
     private let partyBall = SCNMaterial()
-    private var bulbs: [SCNMaterial] = []
-    private var wallWash: [SCNNode] = []
-    private let tvHalo = SCNNode()
+    private var bulbs: [(material: SCNMaterial, speed: Double, phase: Double)] = []
+    private var hazeLights: [SCNNode] = []
     private let ledSign = SCNMaterial()
     /// How much of the LED words the sign shows at once, as a share of them.
     private var ledShown = 0.3
@@ -195,7 +194,7 @@ final class LivingRoomScene: NSObject {
 
     /// What the TV shows, and whether a song is playing, which starts the party light.
     func setTV(_ content: LivingRoomTV, player: AVPlayer?, playing: Bool) {
-        partyTarget = playing ? 1 : 0.35
+        partyTarget = playing ? 1 : 0
         let showsPlayer = screenMaterial.diffuse.contents is AVPlayer
         guard content != tvState || (player != nil) != showsPlayer || screenMaterial.diffuse.contents == nil else { return }
         tvState = content
@@ -298,25 +297,36 @@ final class LivingRoomScene: NSObject {
             screenMaterial.diffuse.intensity = CGFloat(0.92 + 0.08 * flicker)
         }
 
-        // Party light: colored dots turn slowly around the walls while a song plays.
-        partyRig.eulerAngles.y = CGFloat(fmod(time * (0.25 + 0.35 * p), 2 * .pi))
-        partyRig.eulerAngles.x = CGFloat(0.15 * sin(time * 0.4))
+        // The mirror ball turns slowly, faster and brighter while a song plays.
+        partyRig.eulerAngles.y = CGFloat(fmod(time * (0.1 + 0.22 * p), 2 * .pi))
         for (index, light) in partyLights.enumerated() {
-            let wobble = 0.85 + 0.15 * sin(time * (1.3 + Double(index) * 0.4))
-            light.light?.intensity = CGFloat(420 * p * wobble)
+            let wobble = 0.9 + 0.1 * sin(time * (1.1 + Double(index) * 0.3))
+            light.light?.intensity = CGFloat(260 * (0.08 + 0.92 * p) * wobble)
         }
-        partyBall.emission.intensity = CGFloat(0.08 + 1.3 * p)
+        partyBall.emission.intensity = CGFloat(0.1 + 0.5 * p)
 
-        // String lights chase along the wall; their colors wash the wall; the TV's back glow drifts through colors.
-        for (index, bulb) in bulbs.enumerated() {
-            let chase = max(0, sin(time * 2.2 - Double(index) * 0.55))
-            bulb.emission.intensity = CGFloat(0.5 + 0.9 * chase * (0.6 + 0.4 * p))
+        // The tiny lights twinkle, each at its own pace.
+        for bulb in bulbs {
+            let twinkle = max(0, sin(time * bulb.speed * (1 + 0.6 * p) + bulb.phase))
+            bulb.material.emission.intensity = CGFloat(0.35 + 1.1 * twinkle * twinkle)
         }
-        for (index, wash) in wallWash.enumerated() {
-            wash.light?.intensity = CGFloat(2.5 * (0.85 + 0.15 * sin(time * 1.1 + Double(index) * 2)) * (0.8 + 0.5 * p))
+
+        // While a song plays, a pink and teal haze fills the room, slowly trading places.
+        let swap = 0.5 + 0.5 * sin(time * 0.13)
+        if p > 0.01 {
+            let pink = (r: 0.34, g: 0.12, b: 0.2), teal = (r: 0.08, g: 0.26, b: 0.27)
+            scene.fogColor = NSColor(red: pink.r + (teal.r - pink.r) * swap, green: pink.g + (teal.g - pink.g) * swap,
+                                     blue: pink.b + (teal.b - pink.b) * swap, alpha: 1)
+            scene.fogEndDistance = CGFloat(7.5 + 300 * pow(1 - p, 3))
+        } else {
+            scene.fogEndDistance = 1000
         }
-        tvHalo.light?.color = NSColor(hue: CGFloat(fmod(time * 0.025, 1)), saturation: 0.7, brightness: 1, alpha: 1)
-        tvHalo.light?.intensity = CGFloat(5 * (0.8 + 0.4 * p))
+        for (index, haze) in hazeLights.enumerated() {
+            let breathe = 0.85 + 0.15 * sin(time * 0.7 + Double(index) * 2)
+            let side = index == 0 ? 1 - swap * 0.6 : 0.4 + swap * 0.6
+            haze.light?.intensity = CGFloat(120 * p * breathe * side)
+        }
+
         // The LED sign's words scroll right to left.
         let scroll = fmod(time * 0.045, 1)
         ledSign.emission.contentsTransform = SCNMatrix4Mult(SCNMatrix4MakeScale(CGFloat(ledShown), 1, 1),
@@ -464,7 +474,10 @@ final class LivingRoomScene: NSObject {
         let paint = { (w: Double, h: Double) in self.surface("paint", repeats: (w / 2, h / 2), normal: 0.5, twoSided: true) }
         let h = Self.ceiling
         // Back wall, front wall and ceiling.
-        add(plane(width, h, paint(width, h)), at: (0, h / 2, Self.back))
+        let wallpaper = paint(width, h)
+        wallpaper.diffuse.contents = RoomTextures.leafWallpaper()
+        wallpaper.diffuse.contentsTransform = SCNMatrix4MakeScale(CGFloat(width / 0.85), CGFloat(h / 0.85), 1)
+        add(plane(width, h, wallpaper), at: (0, h / 2, Self.back))
         add(plane(width, h, paint(width, h)), at: (0, h / 2, Self.front), euler: (0, .pi, 0))
         add(plane(width, depth, paint(width, depth)), at: (0, h, midZ), euler: (.pi / 2, 0, 0))
 
@@ -904,40 +917,6 @@ final class LivingRoomScene: NSObject {
         add(pot, at: (-1.43, 0.92 + 0.055, -2.28))
         plant(at: SIMD3(-1.43, 1.03, -2.28))
 
-        // On the right speaker: the party light, a little dome of colored facets.
-        let base = cylinder(0.06, 0.04, matte(NSColor(white: 0.05, alpha: 1), rough: 0.4))
-        add(base, at: (1.13, 0.94, -2.25))
-        partyBall.lightingModel = .physicallyBased
-        partyBall.diffuse.contents = NSColor(white: 0.05, alpha: 1)
-        partyBall.emission.contents = RoomTextures.facets()
-        partyBall.roughness.contents = 0.2
-        let dome = SCNNode(geometry: SCNSphere(radius: 0.055))
-        dome.geometry?.firstMaterial = partyBall
-        partyRig.position = SCNVector3(1.13, 0.98, -2.25)
-        partyRig.addChildNode(dome)
-        // Party colors: orange, pink, amber, sky blue and violet.
-        let colors = [NSColor(red: 1, green: 0.32, blue: 0.1, alpha: 1), NSColor(red: 1, green: 0.22, blue: 0.48, alpha: 1),
-                      NSColor(red: 1, green: 0.7, blue: 0.22, alpha: 1), NSColor(red: 0.3, green: 0.7, blue: 1, alpha: 1),
-                      NSColor(red: 0.68, green: 0.36, blue: 1, alpha: 1)]
-        for (index, color) in colors.enumerated() {
-            let light = SCNLight()
-            light.type = .spot
-            light.color = color
-            light.intensity = 0
-            light.spotInnerAngle = 30
-            light.spotOuterAngle = 75
-            light.attenuationStartDistance = 1
-            light.attenuationEndDistance = 7
-            light.gobo?.contents = RoomTextures.dots(seed: UInt64(index + 3))
-            light.gobo?.intensity = 1
-            let node = SCNNode()
-            node.light = light
-            let angle = Double(index) * 2.1
-            node.eulerAngles = SCNVector3(0.45 + 0.09 * Double(index), angle, 0)
-            partyRig.addChildNode(node)
-            partyLights.append(node)
-        }
-        add(partyRig)
     }
 
     private func plant(at center: SIMD3<Float>) {
@@ -1145,6 +1124,25 @@ final class LivingRoomScene: NSObject {
         cupGlass.roughness.contents = 0.05
         cupGlass.blendMode = .alpha
         add(cylinder(0.03, 0.09, cupGlass), at: (x0 + 0.3, top + 0.045, z0 + 0.12))
+
+        // Two cans of beer, and peanuts on a plate.
+        let wrap = matte(RoomTextures.beerCan(), rough: 0.35, metal: 0.5)
+        let lid = matte(NSColor(white: 0.75, alpha: 1), rough: 0.3, metal: 1)
+        for (dx, dz, turn) in [(0.5, -0.04, 0.4), (-0.16, -0.2, 2.1)] {
+            let can = SCNCylinder(radius: 0.033, height: 0.122)
+            can.radialSegmentCount = 24
+            can.materials = [wrap, lid, lid]
+            add(SCNNode(geometry: can), at: (x0 + dx, top + 0.061, z0 + dz), euler: (0, turn, 0))
+        }
+        add(cylinder(0.075, 0.01, porcelain), at: (x0 + 0.19, top + 0.005, z0 + 0.065))
+        let shell = matte(NSColor(red: 0.62, green: 0.4, blue: 0.22, alpha: 1), rough: 0.8)
+        for i in 0..<26 {
+            let a = Double(i) * 2.399, r = 0.052 * sqrt(Double(i) / 26)
+            let nut = sphere(0.009, shell)
+            nut.scale = SCNVector3(1.7, 0.9, 1)
+            nut.castsShadow = false
+            add(nut, at: (x0 + 0.19 + r * cos(a), top + 0.014 + (i % 3 == 0 ? 0.008 : 0), z0 + 0.065 + r * sin(a)), euler: (0, a * 1.7, 0))
+        }
     }
 
     private func bottle(at p: (Double, Double, Double)) {
@@ -1357,62 +1355,86 @@ final class LivingRoomScene: NSObject {
     /// What makes the room a party: colored string lights along the back wall, a red LED sign over the
     /// TV, and a colored glow behind the TV, like the LED strip people stick on its back.
     private func buildParty() {
-        let colors: [NSColor] = [
-            NSColor(red: 1, green: 0.3, blue: 0.45, alpha: 1), NSColor(red: 1, green: 0.72, blue: 0.25, alpha: 1),
-            NSColor(red: 0.4, green: 0.95, blue: 0.45, alpha: 1), NSColor(red: 0.3, green: 0.7, blue: 1, alpha: 1),
-            NSColor(red: 0.75, green: 0.4, blue: 1, alpha: 1),
-        ]
-
-        // String lights in three swags along the top of the back wall.
-        let wire = matte(NSColor(white: 0.05, alpha: 1), rough: 0.6)
-        let hooks: [Double] = [-2.25, -1.18, -0.11, 0.96]
-        let hookY = 2.36, sag = 0.2, z = Self.back + 0.035
-        var previous = SIMD3<Float>(Float(hooks[0]), Float(hookY), Float(z))
-        for swag in 0..<(hooks.count - 1) {
-            let (a, b) = (hooks[swag], hooks[swag + 1])
-            let count = 11
-            for i in 0...count {
-                let t = Double(i) / Double(count)
-                let point = SIMD3<Float>(Float(a + (b - a) * t), Float(hookY - sag * 4 * t * (1 - t)), Float(z))
-                if i > 0 { add(rod(from: previous, to: point, radius: 0.0018, wire)) }
-                previous = point
-                guard i < count else { continue }
-                // A bulb hangs from the wire halfway to the next point.
-                let mid = Double(i) + 0.5
-                let tm = mid / Double(count)
-                let color = colors[(swag * count + i) % colors.count]
-                let material = glow(color, 0.8)
-                bulbs.append(material)
-                let bulb = sphere(0.016, material)
-                bulb.scale = SCNVector3(1, 1.35, 1)
+        // A small cluster of tiny colored lights hung in the back-left corner, left up since New Year.
+        func dice(_ i: Int) -> Double { let x = sin(Double(i) * 12.9898 + 78.233) * 43758.5453; return x - x.rounded(.down) }
+        let tiny: [NSColor] = [NSColor(red: 1, green: 0.22, blue: 0.16, alpha: 1), NSColor(red: 0.3, green: 1, blue: 0.4, alpha: 1),
+                               NSColor(red: 0.3, green: 0.5, blue: 1, alpha: 1), NSColor(red: 1, green: 0.72, blue: 0.2, alpha: 1),
+                               NSColor(red: 1, green: 0.35, blue: 0.7, alpha: 1)]
+        let wire = matte(NSColor(white: 0.04, alpha: 1), rough: 0.6)
+        let z = Self.back + 0.02, top = 2.4, left = -2.2, right = -1.66
+        add(rod(from: [Float(left), Float(top), Float(z)], to: [Float(right), Float(top) - 0.02, Float(z)], radius: 0.0015, wire))
+        var n = 0
+        for strand in 0..<8 {
+            let x = left + 0.02 + Double(strand) * (right - left - 0.04) / 7 + (dice(strand) - 0.5) * 0.02
+            let length = 0.7 + 0.45 * dice(strand + 40)
+            add(rod(from: [Float(x), Float(top), Float(z)], to: [Float(x + 0.01), Float(top - length), Float(z)], radius: 0.001, wire))
+            for i in 0..<Int(length / 0.06) {
+                n += 1
+                let material = glow(tiny[Int(dice(n + 100) * 5) % 5], 0.8)
+                bulbs.append((material, 1.2 + 2.2 * dice(n + 300), dice(n + 500) * 6.28))
+                let geometry = SCNSphere(radius: 0.0085)
+                geometry.segmentCount = 8
+                geometry.firstMaterial = material
+                let bulb = SCNNode(geometry: geometry)
                 bulb.castsShadow = false
-                add(bulb, at: (a + (b - a) * tm, hookY - sag * 4 * tm * (1 - tm) - 0.03, z + 0.008))
+                let y = top - 0.035 - Double(i) * 0.06
+                add(bulb, at: (x + 0.01 * (top - y) / length + (dice(n + 700) - 0.5) * 0.006, y, z + 0.008))
             }
-            // Their colors on the wall around them.
-            let wash = SCNNode()
-            let light = SCNLight()
-            light.type = .omni
-            light.color = colors[[0, 3, 1][swag]]
-            light.intensity = 6
-            light.attenuationStartDistance = 0.05
-            light.attenuationEndDistance = 0.9
-            light.attenuationFalloffExponent = 2
-            wash.light = light
-            wash.position = SCNVector3((a + b) / 2, hookY - sag - 0.05, Self.back + 0.25)
-            add(wash)
-            wallWash.append(wash)
         }
 
-        // The glow behind the TV, on the wall around it.
-        let halo = SCNLight()
-        halo.type = .omni
-        halo.intensity = 9
-        halo.attenuationStartDistance = 0.05
-        halo.attenuationEndDistance = 0.75
-        halo.attenuationFalloffExponent = 2
-        tvHalo.light = halo
-        tvHalo.simdPosition = SIMD3(Self.screenCenter.x, Self.screenCenter.y + 0.02, Float(Self.back) + 0.09)
-        add(tvHalo)
+        // A small mirror ball hanging from the ceiling, throwing soft warm dots onto the walls.
+        let mount = SIMD3<Float>(0.92, 2.05, -2.02)
+        add(rod(from: [mount.x, Float(Self.ceiling), mount.z], to: mount + [0, 0.085, 0], radius: 0.003, wire))
+        partyBall.lightingModel = .physicallyBased
+        partyBall.diffuse.contents = RoomTextures.mirrorTiles()
+        partyBall.metalness.contents = 1
+        partyBall.roughness.contents = 0.18
+        partyBall.emission.contents = RoomTextures.mirrorTiles()
+        let ballGeometry = SCNSphere(radius: 0.085)
+        ballGeometry.segmentCount = 24
+        ballGeometry.firstMaterial = partyBall
+        partyRig.simdPosition = mount
+        partyRig.addChildNode(SCNNode(geometry: ballGeometry))
+        for index in 0..<5 {
+            let light = SCNLight()
+            light.type = .spot
+            light.color = NSColor(red: 1, green: 0.88, blue: 0.7, alpha: 1)
+            light.intensity = 0
+            light.spotInnerAngle = 25
+            light.spotOuterAngle = 70
+            light.attenuationStartDistance = 1
+            light.attenuationEndDistance = 8
+            light.gobo?.contents = RoomTextures.mirrorDots(seed: UInt64(index + 11))
+            light.gobo?.intensity = 1
+            let node = SCNNode()
+            node.light = light
+            node.eulerAngles = SCNVector3(-0.25 - 0.12 * Double(index % 3), Double(index) * 2 * .pi / 5, 0)
+            partyRig.addChildNode(node)
+            partyLights.append(node)
+        }
+        add(partyRig)
+
+        // The haze's colored lights: pink from the left, teal from the right, on while a song plays.
+        for (color, from, to) in [(NSColor(red: 1, green: 0.32, blue: 0.55, alpha: 1), SCNVector3(-2.0, 2.6, 1.6), SCNVector3(-1.2, 1.1, -2.5)),
+                                  (NSColor(red: 0.25, green: 0.85, blue: 0.85, alpha: 1), SCNVector3(2.0, 2.6, 1.2), SCNVector3(1.2, 1.1, -2.5))] {
+            let light = SCNLight()
+            light.type = .spot
+            light.color = color
+            light.intensity = 0
+            light.spotInnerAngle = 35
+            light.spotOuterAngle = 95
+            light.attenuationStartDistance = 1
+            light.attenuationEndDistance = 9
+            let node = SCNNode()
+            node.light = light
+            node.position = from
+            add(node)
+            node.look(at: to)
+            hazeLights.append(node)
+        }
+        scene.fogStartDistance = 0.6
+        scene.fogEndDistance = 1000
+        scene.fogDensityExponent = 1.4
 
         // A red LED sign on the wall above the TV, its words scrolling: welcome, sing your heart out.
         let housing = matte(NSColor(white: 0.04, alpha: 1), rough: 0.45)
@@ -1757,6 +1779,74 @@ enum RoomTextures {
         }
     }
 
+    /// A mirror ball's little square mirrors, a few catching light.
+    static func mirrorTiles() -> CGImage {
+        make(256, 128) { context, size in
+            var dice = Dice(state: 9)
+            for y in stride(from: 0.0, to: 128, by: 8) {
+                for x in stride(from: 0.0, to: 256, by: 8) {
+                    let v = Double.random(in: 0.25...0.75, using: &dice)
+                    let lit = Double.random(in: 0...1, using: &dice) > 0.93
+                    context.setFillColor(lit ? rgb(1, 0.92, 0.75) : rgb(v, v, v * 1.02))
+                    context.fill(CGRect(x: x, y: y, width: 7, height: 7))
+                }
+            }
+        }
+    }
+
+    /// A plain beer can's wrap: green, a white band and 啤酒. No real brand.
+    static func beerCan() -> CGImage {
+        make(256, 128) { context, size in
+            context.setFillColor(rgb(0.16, 0.4, 0.28))
+            context.fill(CGRect(origin: .zero, size: size))
+            context.setFillColor(rgb(0.92, 0.9, 0.82))
+            context.fill(CGRect(x: 0, y: 46, width: size.width, height: 36))
+            context.setFillColor(rgb(0.75, 0.18, 0.12))
+            context.fill(CGRect(x: 0, y: 40, width: size.width, height: 4))
+            context.fill(CGRect(x: 0, y: 84, width: size.width, height: 4))
+            let face = font(["PingFangTC-Semibold"], 26, weight: .bold)
+            for x in [64.0, 192.0] {
+                draw(text("啤酒", face, NSColor(red: 0.16, green: 0.35, blue: 0.25, alpha: 1)), centeredAt: CGPoint(x: x, y: 64))
+            }
+        }
+    }
+
+    /// Old leafy wallpaper, like a 茶室's: pale yellow paper with dark green bamboo-ish leaves. Tiles.
+    static func leafWallpaper() -> CGImage {
+        make(512, 512) { context, size in
+            context.setFillColor(rgb(0.84, 0.82, 0.64))
+            context.fill(CGRect(origin: .zero, size: size))
+            var dice = Dice(state: 21)
+            // Clusters of long leaves; each is drawn again shifted by the tile size so the pattern wraps.
+            for _ in 0..<34 {
+                let cx = Double.random(in: 0..<512, using: &dice), cy = Double.random(in: 0..<512, using: &dice)
+                let base = Double.random(in: 0..<(2 * .pi), using: &dice)
+                let dark = Double.random(in: 0...1, using: &dice) > 0.35
+                let count = Int.random(in: 3...6, using: &dice)
+                for k in 0..<count {
+                    let angle = base + Double(k) * 0.42 + Double.random(in: -0.15...0.15, using: &dice)
+                    let length = Double.random(in: 34...62, using: &dice)
+                    let tone = dark ? rgb(0.2, 0.33, 0.2, 0.78) : rgb(0.42, 0.55, 0.34, 0.55)
+                    for dx in [-512.0, 0, 512] {
+                        for dy in [-512.0, 0, 512] {
+                            context.saveGState()
+                            context.translateBy(x: cx + dx, y: cy + dy)
+                            context.rotate(by: angle)
+                            let leaf = CGMutablePath()
+                            leaf.move(to: .zero)
+                            leaf.addQuadCurve(to: CGPoint(x: length, y: 0), control: CGPoint(x: length * 0.45, y: length * 0.16))
+                            leaf.addQuadCurve(to: .zero, control: CGPoint(x: length * 0.45, y: -length * 0.12))
+                            context.addPath(leaf)
+                            context.setFillColor(tone)
+                            context.fillPath()
+                            context.restoreGState()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The red LED sign's words, as lit dots on black. The sign shows part of it and scrolls.
     static func ledMarquee() -> CGImage {
         let words = "歡迎光臨  ★  歡唱 KTV  ★  祝您唱得開心  ★  好歌大家唱  ★  "
@@ -1990,6 +2080,23 @@ enum RoomTextures {
                 let r = Double.random(in: 5...11, using: &dice)
                 let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
                                           colors: [rgb(1, 1, 1), rgb(1, 1, 1, 0)] as CFArray, locations: [0.4, 1])!
+                context.drawRadialGradient(gradient, startCenter: CGPoint(x: x, y: y), startRadius: 0,
+                                           endCenter: CGPoint(x: x, y: y), endRadius: r, options: [])
+            }
+        }
+    }
+
+    /// What a mirror ball throws: many small soft spots of light.
+    static func mirrorDots(seed: UInt64) -> CGImage {
+        make(256, 256) { context, size in
+            context.setFillColor(rgb(0, 0, 0))
+            context.fill(CGRect(origin: .zero, size: size))
+            var dice = Dice(state: seed)
+            let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                                      colors: [rgb(1, 1, 1), rgb(1, 1, 1, 0)] as CFArray, locations: [0.3, 1])!
+            for _ in 0..<80 {
+                let x = Double.random(in: 12...244, using: &dice), y = Double.random(in: 12...244, using: &dice)
+                let r = Double.random(in: 2.2...4.2, using: &dice)
                 context.drawRadialGradient(gradient, startCenter: CGPoint(x: x, y: y), startRadius: 0,
                                            endCenter: CGPoint(x: x, y: y), endRadius: r, options: [])
             }
