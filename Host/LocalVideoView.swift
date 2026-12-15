@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CryptoKit
 import SwiftUI
 
 /// Shows the picture of a local video track. The sound plays through LocalTrackDeck, so key changes
@@ -91,5 +92,60 @@ struct LocalVideoView: NSViewRepresentable {
         private func time(_ seconds: Double) -> CMTime {
             CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         }
+    }
+}
+
+/// AVAudioFile reads only part of the sound in many MP4s that also carry video (39 s of a 325 s song).
+/// The same sound in an M4A of its own reads in full, so Local audio plays a video's sound from one.
+enum VideoAudio {
+    static var folder: URL {
+        URL.applicationSupportDirectory.appending(path: "Roomtone/VideoAudio", directoryHint: .isDirectory)
+    }
+
+    enum Failure: Error { case noAudio, exportFailed }
+
+    /// The video's sound as an M4A with the same name, made once per version of the video and reused after.
+    static func audioFile(for video: URL) async throws -> URL {
+        let manager = FileManager.default
+        let values = try? video.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let modified = values?.contentModificationDate
+        let identity = [video.standardizedFileURL.path(percentEncoded: false),
+                        String(values?.fileSize ?? 0),
+                        String(modified?.timeIntervalSince1970 ?? 0)].joined(separator: "|")
+        let digest = SHA256.hash(data: Data(identity.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let output = folder.appending(path: digest, directoryHint: .isDirectory)
+            .appending(path: video.deletingPathExtension().lastPathComponent + ".m4a")
+        if manager.fileExists(atPath: output.path(percentEncoded: false)) { return output }
+
+        let asset = AVURLAsset(url: video)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !tracks.isEmpty else { throw Failure.noAudio }
+        let composition = AVMutableComposition()
+        for track in tracks {
+            let range = try await track.load(.timeRange)
+            let copy = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            try copy?.insertTimeRange(range, of: track, at: range.start)
+        }
+
+        try manager.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let partial = output.deletingLastPathComponent().appending(path: ".partial-\(UUID().uuidString).m4a")
+        defer { try? manager.removeItem(at: partial) }
+        // Copying the AAC as it is takes a moment; other codecs are re-encoded.
+        var exported = false
+        for preset in [AVAssetExportPresetPassthrough, AVAssetExportPresetAppleM4A] {
+            guard let session = AVAssetExportSession(asset: composition, presetName: preset) else { continue }
+            do {
+                try await session.export(to: partial, as: .m4a)
+                exported = true
+                break
+            } catch {
+                try? manager.removeItem(at: partial)
+            }
+        }
+        guard exported else { throw Failure.exportFailed }
+        // Same date as the video, so the vocal remover's saved versions still match if this file is remade.
+        if let modified { try? manager.setAttributes([.modificationDate: modified], ofItemAtPath: partial.path(percentEncoded: false)) }
+        try manager.moveItem(at: partial, to: output)
+        return output
     }
 }

@@ -44,6 +44,7 @@ private struct StageView: View {
         @Published var roomCodeImage: NSImage?
         @Published var localFile: URL?
         @Published var localVideo: URL?
+        @Published var opening: URL?
         @Published var showDownloadForm = false
     }
 
@@ -456,15 +457,32 @@ private struct StageView: View {
     }
 
     /// Opens an audio file or a video in Local audio. A video's picture plays along with its sound.
+    /// The deck plays a video's sound from an M4A copy, which the vocal remover also uses,
+    /// because AVAudioFile reads only part of the sound in many MP4s.
     private func openLocal(_ url: URL) {
         options.importError = nil
-        guard deck.open(url) else { return }
-        lyrics.load(for: url)
-        options.source = .local
-        options.localFile = url
-        options.localVideo = nil
+        options.opening = url
         Task {
-            if await LocalVideoView.hasVideo(url), options.localFile == url { options.localVideo = url }
+            let hasVideo = await LocalVideoView.hasVideo(url)
+            var audio = url
+            if hasVideo {
+                do {
+                    audio = try await VideoAudio.audioFile(for: url)
+                } catch {
+                    if options.opening == url {
+                        options.opening = nil
+                        options.importError = "Couldn’t read the sound in that video."
+                    }
+                    return
+                }
+            }
+            guard options.opening == url else { return }  // Something else was chosen meanwhile.
+            options.opening = nil
+            guard deck.open(audio) else { return }
+            lyrics.load(for: url)
+            options.source = .local
+            options.localFile = url
+            options.localVideo = hasVideo ? url : nil
         }
     }
 
