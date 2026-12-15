@@ -111,7 +111,14 @@ private struct StageView: View {
         .task {
             options.roomCodeImage = Self.qrImage(for: room.ticket.code)
             downloader.onSaved = { video, file in songSaved(video, file) }
+            // The phone's song book lists My songs and can sing one now (插播).
+            room.onPlaySaved = { id in
+                if let song = library.songs.first(where: { $0.phoneID == id }) { playSaved(song) }
+            }
+            shareLibrary()
         }
+        .onChange(of: library.songs) { _, _ in shareLibrary() }
+        .onChange(of: remover.revision) { _, _ in shareLibrary() }
         .onChange(of: room.songs.current?.id, initial: true) { _, _ in currentSongChanged() }
         .onChange(of: room.songs.upcoming.map(\.video), initial: true) { _, _ in updateUpNext() }
         .onChange(of: library.songs) { _, _ in
@@ -154,6 +161,11 @@ private struct StageView: View {
                 options.importError = error.localizedDescription
             }
         }
+    }
+
+    /// Sends My songs to the phone's song book.
+    private func shareLibrary() {
+        room.setLibrary(library.songs.map(\.forPhone))
     }
 
     // MARK: Living room

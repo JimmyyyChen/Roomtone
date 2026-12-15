@@ -99,34 +99,57 @@ struct BodyEdge: View {
     }
 }
 
-/// The living room at night behind the phone: warm lamps and street lights, out of focus.
+/// The KTV room at night behind the phone: warm lamps and colored party lights, out of focus.
 /// They move against the tilt, more than the remote does, so the remote seems to float in front.
 struct RoomBokeh: View {
     @ObservedObject private var tilt = Tilt.shared
 
+    @Environment(\.accessibilityReduceMotion) private var still
+
     private static let lights: [(x: Double, y: Double, r: Double, color: Color, alpha: Double)] = [
-        (0.12, 0.10, 0.22, Color(red: 1, green: 0.62, blue: 0.28), 0.32),
-        (0.86, 0.18, 0.16, Color(red: 1, green: 0.74, blue: 0.42), 0.22),
-        (0.74, 0.62, 0.26, Color(red: 0.95, green: 0.45, blue: 0.22), 0.18),
-        (0.18, 0.74, 0.18, Color(red: 1, green: 0.82, blue: 0.55), 0.14),
-        (0.50, 0.96, 0.30, Color(red: 0.85, green: 0.38, blue: 0.20), 0.18),
-        (0.95, 0.88, 0.12, Color(red: 0.55, green: 0.75, blue: 0.85), 0.12),
+        (0.12, 0.10, 0.24, Color(red: 1, green: 0.62, blue: 0.28), 0.32),
+        (0.88, 0.14, 0.18, Color(red: 1, green: 0.45, blue: 0.66), 0.28),
+        (0.80, 0.58, 0.26, Color(red: 0.62, green: 0.40, blue: 1), 0.22),
+        (0.08, 0.66, 0.20, Color(red: 0.38, green: 0.84, blue: 0.95), 0.18),
+        (0.50, 0.97, 0.30, Color(red: 0.95, green: 0.45, blue: 0.25), 0.20),
+        (0.95, 0.90, 0.14, Color(red: 1, green: 0.82, blue: 0.40), 0.18),
+        (0.30, 0.38, 0.14, Color(red: 1, green: 0.38, blue: 0.48), 0.12),
+    ]
+
+    /// Specks of light from a mirror ball, as fractions of the screen.
+    private static let sparkles: [(x: Double, y: Double)] = [
+        (0.04, 0.22), (0.97, 0.30), (0.03, 0.45), (0.98, 0.52), (0.05, 0.84), (0.96, 0.74),
+        (0.22, 0.03), (0.68, 0.02), (0.45, 0.05), (0.92, 0.05), (0.15, 0.98), (0.82, 0.985),
     ]
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            ZStack {
-                LinearGradient(colors: [Color(red: 0.10, green: 0.065, blue: 0.045), Color(red: 0.04, green: 0.028, blue: 0.024)],
-                               startPoint: .top, endPoint: .bottom)
-                ForEach(Self.lights.indices, id: \.self) { index in
-                    let light = Self.lights[index]
-                    let d = light.r * size.width * 2
-                    Circle()
-                        .fill(RadialGradient(colors: [light.color.opacity(light.alpha), light.color.opacity(light.alpha * 0.4), .clear],
-                                             center: .center, startRadius: 0, endRadius: d / 2))
-                        .frame(width: d, height: d)
-                        .position(x: light.x * size.width - tilt.x * 26, y: light.y * size.height - tilt.y * 20)
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: still)) { context in
+                let time = still ? 0 : context.date.timeIntervalSinceReferenceDate
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.10, green: 0.06, blue: 0.08), Color(red: 0.04, green: 0.025, blue: 0.04)],
+                                   startPoint: .top, endPoint: .bottom)
+                    ForEach(Self.lights.indices, id: \.self) { index in
+                        let light = Self.lights[index]
+                        let phase = Double(index) * 1.7
+                        let alpha = light.alpha * (0.7 + 0.3 * sin(time * 0.6 + phase))
+                        let d = light.r * size.width * 2
+                        Circle()
+                            .fill(RadialGradient(colors: [light.color.opacity(alpha), light.color.opacity(alpha * 0.4), .clear],
+                                                 center: .center, startRadius: 0, endRadius: d / 2))
+                            .frame(width: d, height: d)
+                            .position(x: (light.x + 0.03 * sin(time * 0.17 + phase)) * size.width - tilt.x * 26,
+                                      y: light.y * size.height - tilt.y * 20)
+                    }
+                    ForEach(Self.sparkles.indices, id: \.self) { index in
+                        let spot = Self.sparkles[index]
+                        let glint = max(0, sin(time * 1.3 + Double(index) * 2.4))
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 9 + 5 * glint))
+                            .foregroundStyle(.white.opacity(0.15 + 0.55 * glint * glint))
+                            .position(x: spot.x * size.width - tilt.x * 34, y: spot.y * size.height - tilt.y * 26)
+                    }
                 }
             }
         }

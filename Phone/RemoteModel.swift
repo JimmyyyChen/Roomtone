@@ -12,8 +12,7 @@ struct PhonebookSong: Codable, Identifiable, Equatable {
 }
 
 /// The songs sung or queued in the room while this phone was in it, kept on the phone.
-/// The SONGS key shows them like an old phone book: Recent first, then by singer.
-/// (Later the Mac's saved songs will be listed here too.)
+/// The SONGS key shows them like an old phone book: the Mac's songs (我的歌曲), Recent, then by singer.
 @MainActor
 final class SongHistory: ObservableObject {
     @Published private(set) var songs: [PhonebookSong] = []
@@ -151,8 +150,31 @@ final class RemoteModel: ObservableObject {
             guard mode != oldValue else { return }
             selection = 0
             page = nil
+            choosing = nil
             confirmLeave = false
         }
+    }
+    /// A song picked from a list, waiting for 點播 (add to the line) or 插播 (sing now).
+    @Published var choosing: Choice? {
+        didSet {
+            guard choosing != oldValue else { return }
+            if oldValue == nil {
+                keptSelection = selection
+                selection = 0
+            } else if choosing == nil {
+                selection = keptSelection
+            }
+        }
+    }
+    private var keptSelection = 0
+
+    struct Choice: Equatable {
+        let title: String
+        let channel: String?
+        /// Set for YouTube songs, which can wait in line.
+        let video: YouTubeVideo?
+        /// Set for songs saved on the Mac, which it plays from its own copy.
+        let savedID: String?
     }
     @Published var selection = 0
     /// The singer open in the song book, or `RemoteModel.recentPage`.
@@ -169,6 +191,8 @@ final class RemoteModel: ObservableObject {
     @Published var codeText = ""
 
     static let recentPage = "\u{1}recent"
+    /// The song book page with the songs saved on the Mac (我的歌曲).
+    static let macPage = "\u{1}mac"
     private var dim: Task<Void, Never>?
     private var hide: Task<Void, Never>?
     private var blink: Task<Void, Never>?

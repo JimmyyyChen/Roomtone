@@ -39,6 +39,12 @@ final class RoomHost: ObservableObject {
     private var lastMixerEdit: UInt32 = 0
     private var songRevision: UInt32 = 0
     private var lastSongEdit: UInt32 = 0
+    /// My songs on this Mac, for the phone's song book.
+    private var library: [LibrarySong] = []
+    private var libraryRevision: UInt32 = 0
+    private var heartbeats = 0
+    /// Sings a song from My songs that the phone picked (插播), by its `LibrarySong` id.
+    var onPlaySaved: ((String) -> Void)?
     private var lastSeen = 0.0
     private var lastVoice = 0.0
     private var lastMeter = 0.0
@@ -131,6 +137,14 @@ final class RoomHost: ObservableObject {
         sendSongs()
     }
 
+    /// Shares My songs with the phone.
+    func setLibrary(_ songs: [LibrarySong]) {
+        guard songs != library else { return }
+        library = songs
+        libraryRevision &+= 1
+        sendLibrary()
+    }
+
     private func accept(_ connection: NWConnection) {
         guard peers.count < 12 else { connection.cancel(); return }
         let id = ObjectIdentifier(connection)
@@ -182,6 +196,7 @@ final class RoomHost: ObservableObject {
             send(.welcome, to: connection, session: packet.session)
             sendMixerSnapshot()
             sendSongs()
+            sendLibrary()
             return
         }
 
@@ -205,6 +220,9 @@ final class RoomHost: ObservableObject {
             send(.welcome, to: connection, session: packet.session)
             sendMixerSnapshot()
             sendSongs()
+            // My songs change rarely: send them again now and then, in case a page was lost.
+            heartbeats += 1
+            if heartbeats % 4 == 0 { sendLibrary() }
         case .mixerPatch:
             guard let patch = packet.patch else { return }
             if Int32(bitPattern: packet.sequence &- lastMixerEdit) > 0 {
@@ -222,6 +240,8 @@ final class RoomHost: ObservableObject {
                 switch command {
                 case .add(let video): addSong(KaraokeTrack(video: video))
                 case .next(let expected): advanceSong(expected: expected)
+                case .play(let video): loadSong(KaraokeTrack(video: video), autoplay: true)
+                case .playSaved(let id): onPlaySaved?(id)
                 }
                 if revision == songRevision { sendSongs() }
             } else {
@@ -278,6 +298,17 @@ final class RoomHost: ObservableObject {
         for page in SongQueuePage.pages(for: songs, acknowledging: lastSongEdit) {
             guard let payload = try? encoder.encode(page),
                   let data = RoomPacket(.songQueuePage, session: session, sequence: songRevision,
+                                        songPayload: payload).seal(with: ticket.key) else { continue }
+            activePeer.send(content: data, completion: .idempotent)
+        }
+    }
+
+    private func sendLibrary() {
+        guard let activePeer, let session else { return }
+        let encoder = JSONEncoder()
+        for page in SongLibraryPage.pages(for: library) {
+            guard let payload = try? encoder.encode(page),
+                  let data = RoomPacket(.songLibraryPage, session: session, sequence: libraryRevision,
                                         songPayload: payload).seal(with: ticket.key) else { continue }
             activePeer.send(content: data, completion: .idempotent)
         }

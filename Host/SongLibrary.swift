@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 
 /// A song saved on this Mac: a YouTube song you saved, a file you added, or one of the examples.
@@ -16,6 +17,24 @@ struct SavedSong: Identifiable, Equatable {
     /// For a video it's an M4A copy of its sound; for an audio file it's the file itself.
     var preparedAudio: URL? {
         ["mp4", "mov", "m4v"].contains(file.pathExtension.lowercased()) ? VideoAudio.existingAudioFile(for: file) : file
+    }
+}
+
+extension SavedSong {
+    /// The id the phone uses for this song: the YouTube video's id, or a short code made from the file.
+    var phoneID: String {
+        if let video { return video.id }
+        return "f" + String(SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined().prefix(12))
+    }
+
+    /// This song as the phone's song book shows it.
+    @MainActor var forPhone: LibrarySong {
+        let backing: Bool = {
+            if BackingTracks.isBacking(self) { return true }
+            guard let audio = preparedAudio else { return false }
+            return VocalRemover.shared.isReady(.demucs, for: audio) || VocalRemover.shared.isReady(.roformer, for: audio)
+        }()
+        return LibrarySong(id: phoneID, title: title, video: video, backing: backing)
     }
 }
 

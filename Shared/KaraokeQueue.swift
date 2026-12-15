@@ -206,8 +206,80 @@ struct KaraokeQueue: Equatable {
 }
 
 enum SongCommand: Codable {
+    /// 點播: adds a YouTube video to the songs in line.
     case add(YouTubeVideo)
     case next(KaraokeQueue.Entry.ID)
+    /// 插播: sings a YouTube video now.
+    case play(YouTubeVideo)
+    /// 插播: sings a song saved on the Mac now, by its `LibrarySong` id.
+    case playSaved(String)
+}
+
+/// A song saved on the Mac (我的歌曲), as the phone's song book shows it.
+struct LibrarySong: Codable, Identifiable, Equatable {
+    /// The YouTube video's id, or a short code for a file added on the Mac.
+    let id: String
+    let title: String
+    /// Set for songs saved from YouTube, which can also wait in line (點播).
+    let video: YouTubeVideo?
+    /// Whether it can be sung without the singer: a 伴唱 version is ready, or it is a backing track.
+    let backing: Bool
+
+    init(id: String, title: String, video: YouTubeVideo?, backing: Bool) {
+        self.id = id
+        // Long titles are cut so a page of songs fits in one datagram, counting JSON's escapes.
+        var short = title
+        while Self.jsonSize(short) > 140 { short.removeLast() }
+        self.title = short
+        self.video = video
+        self.backing = backing
+    }
+
+    private static func jsonSize(_ text: String) -> Int {
+        text.utf8.reduce(0) { size, byte in
+            switch byte {
+            case UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: "/"): size + 2
+            case 0..<0x20: size + 6
+            default: size + 1
+            }
+        }
+    }
+}
+
+/// One datagram's worth of the Mac's songs.
+struct SongLibraryPage: Codable {
+    static let pageSize = 4
+    let songs: [LibrarySong]
+    let offset: Int
+    let total: Int
+
+    static func pages(for songs: [LibrarySong]) -> [Self] {
+        stride(from: 0, to: max(1, songs.count), by: pageSize).map { offset in
+            Self(songs: Array(songs.dropFirst(offset).prefix(pageSize)), offset: offset, total: songs.count)
+        }
+    }
+}
+
+struct SongLibraryReceiver {
+    private var revision: UInt32?
+    private var pages: [Int: [LibrarySong]] = [:]
+
+    /// The whole list, once every page of the newest revision has come in.
+    mutating func receive(_ page: SongLibraryPage, revision: UInt32) -> [LibrarySong]? {
+        let size = SongLibraryPage.pageSize
+        guard page.total >= 0, page.offset >= 0, page.offset < max(1, page.total),
+              page.offset.isMultiple(of: size),
+              page.songs.count == min(size, page.total - page.offset) else { return nil }
+        if let previous = self.revision, Int32(bitPattern: revision &- previous) < 0 { return nil }
+        if self.revision != revision {
+            self.revision = revision
+            pages.removeAll()
+        }
+        pages[page.offset] = page.songs
+        let count = (max(1, page.total) - 1) / size + 1
+        guard pages.count == count else { return nil }
+        return pages.keys.sorted().flatMap { pages[$0] ?? [] }
+    }
 }
 
 struct SongQueuePage: Codable {

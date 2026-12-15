@@ -32,7 +32,8 @@ struct RoomTicket {
 
 struct RoomPacket {
     enum Kind: UInt8 {
-        case hello = 1, welcome, busy, heartbeat, voice, leave, mixerSnapshot, mixerPatch, songCommand, songQueuePage
+        case hello = 1, welcome, busy, heartbeat, voice, leave, mixerSnapshot, mixerPatch, songCommand, songQueuePage,
+             songLibraryPage
     }
 
     static let sampleRate = 48_000.0
@@ -88,7 +89,7 @@ struct RoomPacket {
             guard let patch else { return nil }
             bytes.append(patch.mask)
             bytes.append(contentsOf: patch.levels.bytes)
-        case .songCommand, .songQueuePage:
+        case .songCommand, .songQueuePage, .songLibraryPage:
             guard let songPayload, !songPayload.isEmpty, songPayload.count <= Self.samplesPerPacket * 2 else { return nil }
             bytes.append(songPayload)
         default:
@@ -108,7 +109,7 @@ struct RoomPacket {
         case .voice: bodySize = samplesPerPacket * 2
         case .mixerSnapshot: bodySize = 4 + mixerSize
         case .mixerPatch: bodySize = 1 + mixerSize
-        case .songCommand, .songQueuePage:
+        case .songCommand, .songQueuePage, .songLibraryPage:
             bodySize = payload.count - headerSize
             guard bodySize > 0 else { return nil }
         default: bodySize = 0
@@ -128,7 +129,7 @@ struct RoomPacket {
                 guard sequence != 0, let levels = MixerLevels(bytes: Array(raw.suffix(mixerSize))),
                       let patch = MixerPatch(levels: levels, mask: raw[headerSize]) else { return nil }
                 return RoomPacket(patch: patch, session: session, sequence: sequence)
-            case .songCommand, .songQueuePage:
+            case .songCommand, .songQueuePage, .songLibraryPage:
                 return RoomPacket(kind, session: session, sequence: sequence,
                                   songPayload: Data(raw.dropFirst(headerSize)))
             default:

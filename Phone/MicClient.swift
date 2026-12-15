@@ -15,6 +15,8 @@ final class MicClient: ObservableObject {
     @Published private(set) var mixer: MixerLevels?
     @Published private(set) var songs: KaraokeQueue?
     @Published private(set) var songEditPending = false
+    /// The songs saved on the Mac (我的歌曲), once they've come in.
+    @Published private(set) var library: [LibrarySong]?
     private var ticket: RoomTicket?
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -28,6 +30,7 @@ final class MicClient: ObservableObject {
     private var lastWelcome = 0.0
     private var remoteMixer = RemoteMixer()
     private var songReceiver = SongQueueReceiver()
+    private var libraryReceiver = SongLibraryReceiver()
     private var songEdit: UInt32 = 0
     private var pendingSong: Data?
     private var interruption: NSObjectProtocol?
@@ -171,6 +174,9 @@ final class MicClient: ObservableObject {
         let tracks = KaraokeTrack.catalog
         songs = KaraokeQueue(current: KaraokeQueue.Entry(track: tracks[0]),
                              upcoming: tracks.dropFirst().map { KaraokeQueue.Entry(track: $0) })
+        library = tracks.enumerated().map { index, track in
+            LibrarySong(id: track.video.id, title: track.name, video: track.video, backing: index.isMultiple(of: 2))
+        } + [LibrarySong(id: "fdemo", title: "我的錄音 Home recording.m4a", video: nil, backing: false)]
     }
     #endif
 
@@ -232,6 +238,13 @@ final class MicClient: ObservableObject {
                                 self.pendingSong = nil
                                 self.songEditPending = false
                             }
+                        }
+                    case .songLibraryPage:
+                        if let payload = packet.songPayload,
+                           let page = try? JSONDecoder().decode(SongLibraryPage.self, from: payload),
+                           let songs = self.libraryReceiver.receive(page, revision: packet.sequence),
+                           self.library != songs {
+                            self.library = songs
                         }
                     default: break
                     }
@@ -314,6 +327,8 @@ final class MicClient: ObservableObject {
         remoteMixer = RemoteMixer()
         mixer = nil
         songReceiver = SongQueueReceiver()
+        libraryReceiver = SongLibraryReceiver()
+        library = nil
         songEdit = 0
         pendingSong = nil
         songEditPending = false
