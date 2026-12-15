@@ -110,7 +110,6 @@ final class LivingRoomScene: NSObject {
     private var bulbs: [SCNMaterial] = []
     private var wallWash: [SCNNode] = []
     private let tvHalo = SCNNode()
-    private var lanterns: [SCNNode] = []
     private let ledSign = SCNMaterial()
     /// How much of the LED words the sign shows at once, as a share of them.
     private var ledShown = 0.3
@@ -314,14 +313,10 @@ final class LivingRoomScene: NSObject {
             bulb.emission.intensity = CGFloat(0.5 + 0.9 * chase * (0.6 + 0.4 * p))
         }
         for (index, wash) in wallWash.enumerated() {
-            wash.light?.intensity = CGFloat(3.5 * (0.85 + 0.15 * sin(time * 1.1 + Double(index) * 2)) * (0.8 + 0.5 * p))
+            wash.light?.intensity = CGFloat(2.5 * (0.85 + 0.15 * sin(time * 1.1 + Double(index) * 2)) * (0.8 + 0.5 * p))
         }
         tvHalo.light?.color = NSColor(hue: CGFloat(fmod(time * 0.025, 1)), saturation: 0.7, brightness: 1, alpha: 1)
         tvHalo.light?.intensity = CGFloat(5 * (0.8 + 0.4 * p))
-        for (index, lantern) in lanterns.enumerated() {
-            let phase = Double(index) * 2.3
-            lantern.eulerAngles = SCNVector3(0.02 * sin(time * 0.47 + phase), 0.1 * sin(time * 0.21 + phase), 0.025 * sin(time * 0.35 + phase + 1))
-        }
         // The LED sign's words scroll right to left.
         let scroll = fmod(time * 0.045, 1)
         ledSign.emission.contentsTransform = SCNMatrix4Mult(SCNMatrix4MakeScale(CGFloat(ledShown), 1, 1),
@@ -1359,8 +1354,8 @@ final class LivingRoomScene: NSObject {
 
     // MARK: Party
 
-    /// What makes the room a party: colored string lights along the back wall, red 福 lanterns, a red
-    /// LED sign over the TV, and a colored glow behind the TV, like the LED strip people stick on its back.
+    /// What makes the room a party: colored string lights along the back wall, a red LED sign over the
+    /// TV, and a colored glow behind the TV, like the LED strip people stick on its back.
     private func buildParty() {
         let colors: [NSColor] = [
             NSColor(red: 1, green: 0.3, blue: 0.45, alpha: 1), NSColor(red: 1, green: 0.72, blue: 0.25, alpha: 1),
@@ -1418,49 +1413,6 @@ final class LivingRoomScene: NSObject {
         tvHalo.light = halo
         tvHalo.simdPosition = SIMD3(Self.screenCenter.x, Self.screenCenter.y + 0.02, Float(Self.back) + 0.09)
         add(tvHalo)
-
-        // A pair of red paper lanterns with 福 on them, hanging from the ceiling either side of the TV.
-        let gold = matte(NSColor(red: 0.85, green: 0.62, blue: 0.25, alpha: 1), rough: 0.35, metal: 0.7)
-        let tassel = matte(NSColor(red: 0.95, green: 0.72, blue: 0.2, alpha: 1), rough: 0.8)
-        let cord = matte(NSColor(red: 0.6, green: 0.08, blue: 0.05, alpha: 1), rough: 0.7)
-        let paper = SCNMaterial()
-        paper.lightingModel = .physicallyBased
-        paper.diffuse.contents = RoomTextures.lantern()
-        paper.emission.contents = RoomTextures.lantern()
-        paper.emission.intensity = 0.55
-        paper.roughness.contents = 0.75
-        for (x, drop) in [(-1.05, 0.8), (0.75, 0.74)] {
-            let lantern = SCNNode()
-            lantern.position = SCNVector3(x, Self.ceiling, -2.2)
-            let center = -drop
-            lantern.addChildNode(rod(from: [0, 0, 0], to: [0, Float(center + 0.15), 0], radius: 0.002, cord))
-            lantern.addChildNode(at(cylinder(0.05, 0.03, gold), (0, center + 0.14, 0)))
-            let body = sphere(0.16, paper)
-            body.scale = SCNVector3(1, 0.82, 1)
-            body.position = SCNVector3(0, center, 0)
-            body.eulerAngles.y = .pi / 2  // a 福 faces the room
-            lantern.addChildNode(body)
-            lantern.addChildNode(at(cylinder(0.05, 0.03, gold), (0, center - 0.14, 0)))
-            lantern.addChildNode(at(sphere(0.014, tassel), (0, center - 0.165, 0)))
-            let fringe = SCNNode(geometry: SCNCone(topRadius: 0.008, bottomRadius: 0.032, height: 0.17))
-            fringe.geometry?.firstMaterial = tassel
-            fringe.position = SCNVector3(0, center - 0.26, 0)
-            lantern.addChildNode(fringe)
-            // The candle-warm light inside, on the wall and ceiling around it.
-            let glowNode = SCNNode()
-            let light = SCNLight()
-            light.type = .omni
-            light.color = NSColor(red: 1, green: 0.36, blue: 0.18, alpha: 1)
-            light.intensity = 8
-            light.attenuationStartDistance = 0.18
-            light.attenuationEndDistance = 1.1
-            light.attenuationFalloffExponent = 2
-            glowNode.light = light
-            glowNode.position = SCNVector3(0, center, 0)
-            lantern.addChildNode(glowNode)
-            add(lantern)
-            lanterns.append(lantern)
-        }
 
         // A red LED sign on the wall above the TV, its words scrolling: welcome, sing your heart out.
         let housing = matte(NSColor(white: 0.04, alpha: 1), rough: 0.45)
@@ -1802,23 +1754,6 @@ enum RoomTextures {
             context.rotate(by: .pi * 0.75)
             draw(text("福", font(["BiauKaiTC", "Kaiti TC", "STKaiti"], 170), NSColor(red: 0.1, green: 0.06, blue: 0.04, alpha: 1)),
                  centeredAt: .zero)
-        }
-    }
-
-    /// A red paper lantern's skin, wrapped around a ball: ribs, gold bands, and 福 on two sides.
-    static func lantern() -> CGImage {
-        make(512, 256) { context, size in
-            context.setFillColor(rgb(0.8, 0.1, 0.06))
-            context.fill(CGRect(origin: .zero, size: size))
-            context.setFillColor(rgb(0.55, 0.04, 0.03, 0.55))
-            for i in 0..<16 { context.fill(CGRect(x: CGFloat(i) * 32, y: 0, width: 3, height: size.height)) }
-            context.setFillColor(rgb(0.85, 0.62, 0.25))
-            context.fill(CGRect(x: 0, y: 30, width: size.width, height: 7))
-            context.fill(CGRect(x: 0, y: size.height - 37, width: size.width, height: 7))
-            let face = font(["BiauKaiTC", "Kaiti TC", "STKaiti"], 120)
-            for x in [128.0, 384.0] {
-                draw(text("福", face, NSColor(red: 0.98, green: 0.82, blue: 0.4, alpha: 1)), centeredAt: CGPoint(x: x, y: 128))
-            }
         }
     }
 
