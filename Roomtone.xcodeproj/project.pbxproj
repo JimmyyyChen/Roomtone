@@ -22,6 +22,10 @@
 		63B61C0041E89897FE61FA72 /* RoomMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */; };
 		5AF789519438B7339784A215 /* MicCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */; };
 		5F3F5169408BC7E03E3FF251 /* RoomtoneMicApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */; };
+		7D2E5A11C3B84F1E9A6B0001 /* RemoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2E5A10C3B84F1E9A6B0001 /* RemoteModel.swift */; };
+		7D2E5A11C3B84F1E9A6B0002 /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2E5A10C3B84F1E9A6B0002 /* RemoteView.swift */; };
+		7D2E5A11C3B84F1E9A6B0003 /* CordedMicView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2E5A10C3B84F1E9A6B0003 /* CordedMicView.swift */; };
+		7D2E5A11C3B84F1E9A6B0004 /* Depth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2E5A10C3B84F1E9A6B0004 /* Depth.swift */; };
 		687F2AF4D6B8C51B22600853 /* VoiceSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AD94874EBD00DB14C19C597 /* VoiceSender.swift */; };
 		929CD3A9AFCCC7947C1B2D3B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1582DF51B8F4F827E9648359 /* Assets.xcassets */; };
 		5E1D7A31C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 5E1D7A30C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 */; };
@@ -34,6 +38,16 @@
 		E4E445CAA76748C6C17D8FC4 /* LocalTrackDeck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D0F65B4751A731E9F01FC7 /* LocalTrackDeck.swift */; };
 		7B3E9D11A2C44F0E8D5A6B01 /* VideoDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */; };
 		7B3E9D13A2C44F0E8D5A6B01 /* LocalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3E9D12A2C44F0E8D5A6B01 /* LocalVideoView.swift */; };
+		4C1A7E02B2D34F5A9E6B7C01 /* LivingRoomScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1A7E01B2D34F5A9E6B7C01 /* LivingRoomScene.swift */; };
+		4C1A7E04B2D34F5A9E6B7C01 /* LivingRoomView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1A7E03B2D34F5A9E6B7C01 /* LivingRoomView.swift */; };
+		931A60804A4E41CEA2847569 /* KTVPanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E915A65695B449C297176F2B /* KTVPanels.swift */; };
+		4C1A7E06B2D34F5A9E6B7C01 /* PhotoRoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1A7E05B2D34F5A9E6B7C01 /* PhotoRoom.swift */; };
+		4C1A7E08B2D34F5A9E6B7C01 /* room-keelung.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 4C1A7E07B2D34F5A9E6B7C01 /* room-keelung.jpg */; };
+		4C1A7E0AB2D34F5A9E6B7C01 /* room-knobs.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 4C1A7E09B2D34F5A9E6B7C01 /* room-knobs.jpg */; };
+		4C1A7E0CB2D34F5A9E6B7C01 /* FilmRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1A7E0BB2D34F5A9E6B7C01 /* FilmRenderer.swift */; };
+		4C1A7E0EB2D34F5A9E6B7C01 /* RoomTextures in Resources */ = {isa = PBXBuildFile; fileRef = 4C1A7E0DB2D34F5A9E6B7C01 /* RoomTextures */; };
+		C0DE5EB1A1B24C3D8E9F0A11 /* VocalRemover.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5EB0A1B24C3D8E9F0A11 /* VocalRemover.swift */; };
+		C0DE5EB3A1B24C3D8E9F0A11 /* SongLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE5EB2A1B24C3D8E9F0A11 /* SongLibrary.swift */; };
 		7B3E9D15A2C44F0E8D5A6B01 /* LocalLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3E9D14A2C44F0E8D5A6B01 /* LocalLyrics.swift */; };
 		E5039D9DE4697A12797B553B /* AudioRing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */; };
 		ED4939CC0D00CB9D0A7272DF /* YouTubePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9BF7F88A067F556978A5407 /* YouTubePlayer.swift */; };
@@ -51,9 +65,23 @@
 		15D0F65B4751A731E9F01FC7 /* LocalTrackDeck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTrackDeck.swift; sourceTree = "<group>"; };
 		7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDownloader.swift; sourceTree = "<group>"; };
 		7B3E9D12A2C44F0E8D5A6B01 /* LocalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVideoView.swift; sourceTree = "<group>"; };
+		4C1A7E01B2D34F5A9E6B7C01 /* LivingRoomScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivingRoomScene.swift; sourceTree = "<group>"; };
+		4C1A7E03B2D34F5A9E6B7C01 /* LivingRoomView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivingRoomView.swift; sourceTree = "<group>"; };
+		E915A65695B449C297176F2B /* KTVPanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KTVPanels.swift; sourceTree = "<group>"; };
+		4C1A7E05B2D34F5A9E6B7C01 /* PhotoRoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoRoom.swift; sourceTree = "<group>"; };
+		4C1A7E07B2D34F5A9E6B7C01 /* room-keelung.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "Resources/room-keelung.jpg"; sourceTree = "<group>"; };
+		4C1A7E09B2D34F5A9E6B7C01 /* room-knobs.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "Resources/room-knobs.jpg"; sourceTree = "<group>"; };
+		4C1A7E0BB2D34F5A9E6B7C01 /* FilmRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmRenderer.swift; sourceTree = "<group>"; };
+		4C1A7E0DB2D34F5A9E6B7C01 /* RoomTextures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RoomTextures; path = Resources/RoomTextures; sourceTree = "<group>"; };
+		C0DE5EB0A1B24C3D8E9F0A11 /* VocalRemover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalRemover.swift; sourceTree = "<group>"; };
+		C0DE5EB2A1B24C3D8E9F0A11 /* SongLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongLibrary.swift; sourceTree = "<group>"; };
 		7B3E9D14A2C44F0E8D5A6B01 /* LocalLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalLyrics.swift; sourceTree = "<group>"; };
 		3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRing.swift; sourceTree = "<group>"; };
 		5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomtoneMicApp.swift; sourceTree = "<group>"; };
+		7D2E5A10C3B84F1E9A6B0001 /* RemoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteModel.swift; sourceTree = "<group>"; };
+		7D2E5A10C3B84F1E9A6B0002 /* RemoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteView.swift; sourceTree = "<group>"; };
+		7D2E5A10C3B84F1E9A6B0003 /* CordedMicView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CordedMicView.swift; sourceTree = "<group>"; };
+		7D2E5A10C3B84F1E9A6B0004 /* Depth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Depth.swift; sourceTree = "<group>"; };
 		6E2FEA26AC6F08065CEF61EE /* RoomtoneHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomtoneHostApp.swift; sourceTree = "<group>"; };
 		71973B3EA54AEACF268807C2 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		8AD94874EBD00DB14C19C597 /* VoiceSender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSender.swift; sourceTree = "<group>"; };
@@ -128,6 +156,16 @@
 				15D0F65B4751A731E9F01FC7 /* LocalTrackDeck.swift */,
 				7B3E9D14A2C44F0E8D5A6B01 /* LocalLyrics.swift */,
 				7B3E9D12A2C44F0E8D5A6B01 /* LocalVideoView.swift */,
+				4C1A7E01B2D34F5A9E6B7C01 /* LivingRoomScene.swift */,
+				4C1A7E03B2D34F5A9E6B7C01 /* LivingRoomView.swift */,
+				E915A65695B449C297176F2B /* KTVPanels.swift */,
+				4C1A7E05B2D34F5A9E6B7C01 /* PhotoRoom.swift */,
+				4C1A7E07B2D34F5A9E6B7C01 /* room-keelung.jpg */,
+				4C1A7E09B2D34F5A9E6B7C01 /* room-knobs.jpg */,
+				4C1A7E0BB2D34F5A9E6B7C01 /* FilmRenderer.swift */,
+				4C1A7E0DB2D34F5A9E6B7C01 /* RoomTextures */,
+				C0DE5EB0A1B24C3D8E9F0A11 /* VocalRemover.swift */,
+				C0DE5EB2A1B24C3D8E9F0A11 /* SongLibrary.swift */,
 				7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */,
 				E0F301AB459D23B3FE24AC6D /* HostAudio.swift */,
 				7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */,
@@ -148,6 +186,10 @@
 				F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */,
 				DA7471F48C14DCEF684BD48A /* MicClient.swift */,
 				5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */,
+				7D2E5A10C3B84F1E9A6B0001 /* RemoteModel.swift */,
+				7D2E5A10C3B84F1E9A6B0002 /* RemoteView.swift */,
+				7D2E5A10C3B84F1E9A6B0003 /* CordedMicView.swift */,
+				7D2E5A10C3B84F1E9A6B0004 /* Depth.swift */,
 				8AD94874EBD00DB14C19C597 /* VoiceSender.swift */,
 				02A9B0A824220AC1AF43F77D /* Assets.xcassets */,
 				AD381EB548E55C1BE9BDB630 /* Info.plist */,
@@ -235,6 +277,9 @@
 				929CD3A9AFCCC7947C1B2D3B /* Assets.xcassets in Resources */,
 				5E1D7A31C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 in Resources */,
 				5E1D7A33C4B94F0E9A3B7C11 /* 海豚刑警 - 安平之光.mp4 in Resources */,
+				4C1A7E08B2D34F5A9E6B7C01 /* room-keelung.jpg in Resources */,
+				4C1A7E0AB2D34F5A9E6B7C01 /* room-knobs.jpg in Resources */,
+				4C1A7E0EB2D34F5A9E6B7C01 /* RoomTextures in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -255,6 +300,10 @@
 				5AF789519438B7339784A215 /* MicCapture.swift in Sources */,
 				D838CB1EF8D0396408E07CC1 /* MicClient.swift in Sources */,
 				5F3F5169408BC7E03E3FF251 /* RoomtoneMicApp.swift in Sources */,
+				7D2E5A11C3B84F1E9A6B0001 /* RemoteModel.swift in Sources */,
+				7D2E5A11C3B84F1E9A6B0002 /* RemoteView.swift in Sources */,
+				7D2E5A11C3B84F1E9A6B0003 /* CordedMicView.swift in Sources */,
+				7D2E5A11C3B84F1E9A6B0004 /* Depth.swift in Sources */,
 				687F2AF4D6B8C51B22600853 /* VoiceSender.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -272,6 +321,13 @@
 				E4E445CAA76748C6C17D8FC4 /* LocalTrackDeck.swift in Sources */,
 				7B3E9D15A2C44F0E8D5A6B01 /* LocalLyrics.swift in Sources */,
 				7B3E9D13A2C44F0E8D5A6B01 /* LocalVideoView.swift in Sources */,
+				4C1A7E02B2D34F5A9E6B7C01 /* LivingRoomScene.swift in Sources */,
+				4C1A7E04B2D34F5A9E6B7C01 /* LivingRoomView.swift in Sources */,
+				931A60804A4E41CEA2847569 /* KTVPanels.swift in Sources */,
+				4C1A7E06B2D34F5A9E6B7C01 /* PhotoRoom.swift in Sources */,
+				4C1A7E0CB2D34F5A9E6B7C01 /* FilmRenderer.swift in Sources */,
+				C0DE5EB1A1B24C3D8E9F0A11 /* VocalRemover.swift in Sources */,
+				C0DE5EB3A1B24C3D8E9F0A11 /* SongLibrary.swift in Sources */,
 				7B3E9D11A2C44F0E8D5A6B01 /* VideoDownloader.swift in Sources */,
 				39ACAD3E9D0D1624087DA7A0 /* HostAudio.swift in Sources */,
 				56E2CF4F01419A617CBD38E6 /* VocalNoiseReducer.swift in Sources */,

@@ -155,6 +155,25 @@ final class MicClient: ObservableObject {
         sendPendingMixerEdit()
     }
 
+    func selectSound(_ sound: VoicePreset) {
+        guard state == .ready || state == .live, remoteMixer.select(sound) else { return }
+        mixer = remoteMixer.levels
+        sendPendingMixerEdit()
+    }
+
+    #if ROOMTONE_DEMO
+    /// For screenshots in the simulator: build with `SWIFT_ACTIVE_COMPILATION_CONDITIONS=ROOMTONE_DEMO`
+    /// and launch with `-RoomtoneDemo YES`. It looks joined, with a few songs.
+    /// Nothing is sent anywhere.
+    func showDemo() {
+        state = .ready
+        mixer = remoteMixer.levels
+        let tracks = KaraokeTrack.catalog
+        songs = KaraokeQueue(current: KaraokeQueue.Entry(track: tracks[0]),
+                             upcoming: tracks.dropFirst().map { KaraokeQueue.Entry(track: $0) })
+    }
+    #endif
+
     private func connect(_ endpoint: NWEndpoint, ticket: RoomTicket) {
         state = .connecting
         let connection = NWConnection(to: endpoint, using: .udp)

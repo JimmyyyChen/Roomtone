@@ -8,6 +8,8 @@ import Synchronization
 //   mic → cleanup → compressor → limiter → stereo double → EQ ─┬─────────────→ voice bus → out
 //                                                              ├→ echo   → return ↗
 //                                                              └→ reverb → return ↗
+//
+// Each return is Effect amount × that effect's level, so Effect amount turns the whole sound up or down.
 final class HostAudio {
     static let micGain: Float = 4
 
@@ -23,6 +25,7 @@ final class HostAudio {
     private let voiceBus = AVAudioMixerNode()
     private let source: AVAudioSourceNode
     private var preset = VoicePreset.ktv
+    private var effectAmount = MixerControl.effect.defaultLevel
     private var echoLevel = MixerControl.echo.defaultLevel
     private var reverbLevel = MixerControl.reverb.defaultLevel
 
@@ -138,6 +141,11 @@ final class HostAudio {
         vocalNoise.setStrength(value)
     }
 
+    func setEffectAmount(_ value: Double) {
+        effectAmount = min(max(value, 0), 1)
+        updateReturns()
+    }
+
     func setEchoMix(_ value: Double) {
         echoLevel = min(max(value, 0), 1)
         updateReturns()
@@ -165,67 +173,41 @@ final class HostAudio {
     }
 
     private func updateReturns() {
-        echoReturn.outputVolume = Float(echoLevel) * preset.sound.echoReturn
-        reverbReturn.outputVolume = Float(reverbLevel) * preset.sound.reverbReturn
+        echoReturn.outputVolume = Float(effectAmount * echoLevel)
+        reverbReturn.outputVolume = Float(effectAmount * reverbLevel)
     }
 }
 
-// What the room sounds like. Echo and Room reverb still set how much of each effect is heard.
-enum VoicePreset: String, CaseIterable, Identifiable, Sendable {
-    case ktv, studio, concert, shower, church
-
+// What each sound does to the voice. How much echo and reverb it starts with is in VoicePreset.
+extension VoicePreset {
     struct Sound {
         let reverb: AVAudioUnitReverbPreset
-        let reverbReturn: Float // Reverb level at 100% Room reverb.
         let echoTime: TimeInterval
         let echoFeedback: Float // Percent.
         let echoLowPass: Float // Hz.
-        let echoReturn: Float // Echo level at 100% Echo.
         let boxDB: Float // 350 Hz.
         let presenceDB: Float // 3 kHz.
         let airDB: Float // 10 kHz and up.
         let width: Float // Level of the stereo double.
     }
 
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .ktv: "KTV"
-        case .studio: "Studio"
-        case .concert: "Concert"
-        case .shower: "Shower"
-        case .church: "Church"
-        }
-    }
-
-    var summary: String {
-        switch self {
-        case .ktv: "Warm hall with a rhythmic echo, like a karaoke room."
-        case .studio: "Close, clear voice with a short plate and a light slap."
-        case .concert: "Big hall, longer echo, and a wider voice."
-        case .shower: "Small bright room with quick reflections."
-        case .church: "Long, spacious cathedral tail."
-        }
-    }
-
     var sound: Sound {
         switch self {
         case .ktv:
-            Sound(reverb: .mediumHall, reverbReturn: 0.55, echoTime: 0.185, echoFeedback: 32, echoLowPass: 4300,
-                  echoReturn: 0.8, boxDB: -2.5, presenceDB: 1.5, airDB: 0, width: 0.22)
+            Sound(reverb: .mediumHall, echoTime: 0.185, echoFeedback: 32, echoLowPass: 4300,
+                  boxDB: -2.5, presenceDB: 1.5, airDB: 0, width: 0.22)
         case .studio:
-            Sound(reverb: .plate, reverbReturn: 0.4, echoTime: 0.11, echoFeedback: 12, echoLowPass: 6000,
-                  echoReturn: 0.35, boxDB: -3, presenceDB: 2.5, airDB: 3, width: 0.12)
+            Sound(reverb: .plate, echoTime: 0.11, echoFeedback: 12, echoLowPass: 6000,
+                  boxDB: -3, presenceDB: 2.5, airDB: 3, width: 0.12)
         case .concert:
-            Sound(reverb: .largeHall, reverbReturn: 0.7, echoTime: 0.26, echoFeedback: 38, echoLowPass: 3800,
-                  echoReturn: 0.85, boxDB: -2, presenceDB: 2, airDB: 1.5, width: 0.32)
+            Sound(reverb: .largeHall, echoTime: 0.26, echoFeedback: 38, echoLowPass: 3800,
+                  boxDB: -2, presenceDB: 2, airDB: 1.5, width: 0.32)
         case .shower:
-            Sound(reverb: .smallRoom, reverbReturn: 0.9, echoTime: 0.06, echoFeedback: 18, echoLowPass: 5000,
-                  echoReturn: 0.3, boxDB: 1, presenceDB: 1, airDB: 2, width: 0.15)
+            Sound(reverb: .smallRoom, echoTime: 0.06, echoFeedback: 18, echoLowPass: 5000,
+                  boxDB: 1, presenceDB: 1, airDB: 2, width: 0.15)
         case .church:
-            Sound(reverb: .cathedral, reverbReturn: 0.75, echoTime: 0.34, echoFeedback: 30, echoLowPass: 3000,
-                  echoReturn: 0.5, boxDB: -2, presenceDB: 1, airDB: 1, width: 0.3)
+            Sound(reverb: .cathedral, echoTime: 0.34, echoFeedback: 30, echoLowPass: 3000,
+                  boxDB: -2, presenceDB: 1, airDB: 1, width: 0.3)
         }
     }
 }

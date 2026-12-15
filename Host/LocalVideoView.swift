@@ -61,8 +61,9 @@ struct LocalVideoView: NSViewRepresentable {
             let drift = current.isFinite ? abs(current - position) : .infinity
             if playing {
                 // Pin the video's timeline to the deck's audible position, now.
+                // After a jump on the time slider, catch up at once; small drift waits a moment.
                 let late = player.rate == 0 || drift > 0.12
-                if late, Date().timeIntervalSince(lastResync) > 0.75 {
+                if late, drift > 1 || Date().timeIntervalSince(lastResync) > 0.75 {
                     lastResync = Date()
                     pendingSeek = nil
                     player.setRate(1, time: time(position), atHostTime: CMClockGetTime(CMClockGetHostTimeClock()))
@@ -104,17 +105,48 @@ enum VideoAudio {
 
     enum Failure: Error { case noAudio, exportFailed }
 
-    /// The video's sound as an M4A with the same name, made once per version of the video and reused after.
-    static func audioFile(for video: URL) async throws -> URL {
-        let manager = FileManager.default
+    /// Where the video's sound goes. It changes when the video file does.
+    static func audioURL(for video: URL) -> URL {
         let values = try? video.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        let modified = values?.contentModificationDate
         let identity = [video.standardizedFileURL.path(percentEncoded: false),
                         String(values?.fileSize ?? 0),
-                        String(modified?.timeIntervalSince1970 ?? 0)].joined(separator: "|")
+                        String(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)].joined(separator: "|")
         let digest = SHA256.hash(data: Data(identity.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let output = folder.appending(path: digest, directoryHint: .isDirectory)
+        return folder.appending(path: digest, directoryHint: .isDirectory)
             .appending(path: video.deletingPathExtension().lastPathComponent + ".m4a")
+    }
+
+    /// The video's sound if it has been made already, without making it.
+    static func existingAudioFile(for video: URL) -> URL? {
+        let output = audioURL(for: video)
+        return FileManager.default.fileExists(atPath: output.path(percentEncoded: false)) ? output : nil
+    }
+
+    /// The video's sound as an M4A with the same name, made once per version of the video and reused after.
+    /// Several callers can ask at once, such as saving and playing a song that just downloaded: they share one copy.
+    static func audioFile(for video: URL) async throws -> URL {
+        try await exports.run(audioURL(for: video)) { try await makeAudioFile(for: video) }
+    }
+
+    private static let exports = Exports()
+
+    /// The copies being made now, so a second request waits for the first instead of racing it.
+    private actor Exports {
+        private var running: [URL: Task<URL, Error>] = [:]
+
+        func run(_ output: URL, _ work: @escaping @Sendable () async throws -> URL) async throws -> URL {
+            if let task = running[output] { return try await task.value }
+            let task = Task { try await work() }
+            running[output] = task
+            defer { running[output] = nil }
+            return try await task.value
+        }
+    }
+
+    private static func makeAudioFile(for video: URL) async throws -> URL {
+        let manager = FileManager.default
+        let modified = (try? video.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let output = audioURL(for: video)
         if manager.fileExists(atPath: output.path(percentEncoded: false)) { return output }
 
         let asset = AVURLAsset(url: video)
@@ -145,7 +177,11 @@ enum VideoAudio {
         guard exported else { throw Failure.exportFailed }
         // Same date as the video, so the vocal remover's saved versions still match if this file is remade.
         if let modified { try? manager.setAttributes([.modificationDate: modified], ofItemAtPath: partial.path(percentEncoded: false)) }
-        try manager.moveItem(at: partial, to: output)
+        do {
+            try manager.moveItem(at: partial, to: output)
+        } catch where manager.fileExists(atPath: output.path(percentEncoded: false)) {
+            // Another copy of the same sound finished first. Use that one.
+        }
         return output
     }
 }

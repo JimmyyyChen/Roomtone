@@ -23,11 +23,11 @@ final class RoomHost: ObservableObject {
     @Published private(set) var peak: Double = 0
     @Published private(set) var audioIssue: String?
     @Published private(set) var mixer = MixerLevels()
-    @Published private(set) var voicePreset = VoicePreset.ktv
     @Published private(set) var songs = KaraokeQueue()
     private(set) var autoplaySong: KaraokeQueue.Entry.ID?
 
     var muted: Bool { mixer.muted }
+    var voicePreset: VoicePreset { mixer.sound }
 
     private let audio = HostAudio()
     private var listener: NWListener?
@@ -85,10 +85,13 @@ final class RoomHost: ObservableObject {
         sendMixerSnapshot()
     }
 
+    // Choosing the current sound again resets Echo and Reverb to its mix.
     func setVoicePreset(_ preset: VoicePreset) {
-        guard preset != voicePreset else { return }
-        voicePreset = preset
-        audio.setPreset(preset)
+        var levels = mixer
+        levels.select(preset)
+        guard levels != mixer else { return }
+        applyMixer(levels)
+        sendMixerSnapshot()
     }
 
     func addSong(_ track: KaraokeTrack) {
@@ -101,9 +104,16 @@ final class RoomHost: ObservableObject {
         songsChanged()
     }
 
-    func loadSong(_ track: KaraokeTrack) {
-        autoplaySong = nil
+    /// Puts a different video in a waiting song's place, such as a backing track found for it.
+    func replaceSong(_ id: KaraokeQueue.Entry.ID, with track: KaraokeTrack) {
+        guard songs.replace(id, with: track) else { return }
+        songsChanged()
+    }
+
+    /// Makes the song the current one. With autoplay it starts as soon as it loads.
+    func loadSong(_ track: KaraokeTrack, autoplay: Bool = false) {
         songs.load(track)
+        autoplaySong = autoplay ? songs.current?.id : nil
         songsChanged()
     }
 
@@ -284,6 +294,8 @@ final class RoomHost: ObservableObject {
         if previous[.noiseReduction] != levels[.noiseReduction] {
             audio.setVocalNoiseReduction(levels.level(.noiseReduction))
         }
+        if previous[.sound] != levels[.sound] { audio.setPreset(levels.sound) }
+        if previous[.effect] != levels[.effect] { audio.setEffectAmount(levels.level(.effect)) }
         if previous[.echo] != levels[.echo] { audio.setEchoMix(levels.level(.echo)) }
         if previous[.reverb] != levels[.reverb] { audio.setReverbMix(levels.level(.reverb)) }
     }

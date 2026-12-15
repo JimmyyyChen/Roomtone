@@ -15,264 +15,391 @@ struct RoomtoneHostApp: App {
                 .preferredColorScheme(.dark)
                 .task { room.start() }
         }
-        .defaultSize(width: 1110, height: 720)
+        .defaultSize(width: 1240, height: 780)
         .windowResizability(.contentMinSize)
+        .commands { VoiceCommands(room: room) }
+
+        Settings {
+            SoundSettingsView(room: room)
+                .preferredColorScheme(.dark)
+        }
+    }
+}
+
+// For people who know what they want: pick a sound, mute, or open the fine-tune settings
+// from the menu bar without the side panel.
+private struct VoiceCommands: Commands {
+    @ObservedObject var room: RoomHost
+
+    var body: some Commands {
+        CommandMenu("Voice") {
+            Picker("Voice Sound", selection: Binding(get: { room.voicePreset }, set: { room.setVoicePreset($0) })) {
+                ForEach(VoicePreset.allCases) { sound in
+                    Text(sound.title).tag(sound)
+                }
+            }
+            .pickerStyle(.inline)
+            Button("Reset Echo and Reverb") { room.setVoicePreset(room.voicePreset) }
+                .disabled(room.mixer[.echo] == room.voicePreset.echo && room.mixer[.reverb] == room.voicePreset.reverb)
+            Divider()
+            Toggle("Mute Mic Output", isOn: Binding(get: { room.muted }, set: { room.setLevel(.muteOutput, $0 ? 1 : 0) }))
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+            Divider()
+            SettingsLink { Text("Echo, Reverb, and Mic Cleanup…") }
+        }
     }
 }
 
 private struct StageView: View {
-    enum Source: String, CaseIterable, Identifiable {
-        case youtube = "YouTube"
-        case local = "Local audio"
-        var id: String { rawValue }
+    /// What the stage shows: a saved song, with key and vocal controls, a song getting ready, or a YouTube video.
+    enum NowPlaying: Equatable {
+        case nothing
+        /// Played from YouTube with its singer, only when you choose that after a download fails.
+        case youtube(KaraokeQueue.Entry)
+        /// Downloading, or having its singer removed. It plays by itself when it's ready.
+        case preparing(PendingSong)
+        case saved(SavedSong)
     }
 
     @ObservedObject var room: RoomHost
     @ObservedObject var deck: LocalTrackDeck
     private final class StageOptions: ObservableObject {
-        @Published var source = Source.youtube
-        @Published var showTrackPicker = false
+        @Published var nowPlaying = NowPlaying.nothing
+        @Published var showFilePicker = false
         @Published var importError: String?
-        @Published var showMixer = true
         @Published var songInput = ""
         @Published var showResults = false
-        @Published var showQueue = false
-        @Published var suspendedSong: KaraokeQueue.Entry.ID?
         @Published var playback: YouTubePlayer.PlaybackState?
         @Published var playerError: String?
-        @Published var copied = false
         @Published var roomCodeImage: NSImage?
-        @Published var localFile: URL?
         @Published var localVideo: URL?
         @Published var opening: URL?
-        @Published var showDownloadForm = false
+        /// The saved song that starts by itself once it opens.
+        var autoplay: SavedSong.ID?
+        /// The song "Find a 伴奏 version" is looking for a backing track for.
+        @Published var backingFor: BackingSwap?
+        /// Queued videos that started saving by themselves. Each is tried once, so one you stop isn't restarted.
+        var autoSaved: Set<String> = []
+        /// Songs you chose to sing as they are, with the singer, after Roomtone couldn't get them ready.
+        var playAsIs: Set<String> = []
+        /// What went wrong getting the song on stage ready. Roomtone asks what to do.
+        @Published var problem: StageProblem?
+        /// The problem you closed, so it isn't asked again until something changes.
+        var dismissedProblem: StageProblem?
+        /// The song whose "singer is on for now" notice you closed.
+        @Published var noticeClosedFor: URL?
+        /// Songs whose lyrics were looked up online this session.
+        var lyricsLookups: Set<SavedSong.ID> = []
     }
 
     @StateObject private var options = StageOptions()
     @StateObject private var search = YouTubeSearch()
     @StateObject private var downloader = VideoDownloader()
     @StateObject private var lyrics = LyricsStore()
+    @StateObject private var library = SongLibrary()
+    /// Its own search, so looking for a backing track keeps the results of the main search.
+    @StateObject private var backingSearch = YouTubeSearch()
+    @ObservedObject private var remover = VocalRemover.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider().overlay(Palette.ink.opacity(0.10))
-            HStack(alignment: .top, spacing: 0) {
-                Group {
-                    switch options.source {
-                    case .local: localStage
-                    case .youtube: youtubeStage
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if options.showMixer {
-                    Divider().overlay(Palette.ink.opacity(0.10))
-                    roomPanel
-                        .frame(width: 278)
-                        .frame(maxHeight: .infinity)
-                        .background(Palette.panel.opacity(0.55))
-                }
-            }
-        }
-        .frame(minWidth: 900, minHeight: 610)
+        // One view: the living room. Songs, the mixer and pairing all live in it.
+        livingRoom
+        .frame(minWidth: 900, minHeight: 560)
         .background(Palette.canvas)
         .foregroundStyle(Palette.ink)
         .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in deck.tick() }
-        .task { options.roomCodeImage = Self.qrImage(for: room.ticket.code) }
-        .onChange(of: options.source) { _, newValue in
-            if newValue == .youtube {
-                deck.pause()
-            } else {
-                options.suspendedSong = room.songs.current?.id
-                resetPlayerStatus()
-            }
+        .task {
+            options.roomCodeImage = Self.qrImage(for: room.ticket.code)
+            downloader.onSaved = { video, file in songSaved(video, file) }
         }
-        .onChange(of: room.songs.current?.id) { _, _ in
-            resetPlayerStatus()
-            options.source = .youtube
+        .onChange(of: room.songs.current?.id, initial: true) { _, _ in currentSongChanged() }
+        .onChange(of: room.songs.upcoming.map(\.video), initial: true) { _, _ in updateUpNext() }
+        .onChange(of: library.songs) { _, _ in
+            updateUpNext()
+            checkStage()
         }
+        .onChange(of: remover.revision) { _, _ in
+            checkStage()
+            if let audio = deck.sourceURL { alignLyrics(audio) }
+        }
+        .onChange(of: remover.failures) { _, _ in checkStage() }
+        .onChange(of: downloader.downloads) { _, _ in checkStage() }
+        .onChange(of: isStreaming, initial: true) { _, streaming in downloader.streaming = streaming }
         .onChange(of: room.mixer[.music], initial: true) { _, percent in
             deck.volume = Double(percent) / 100
         }
-        .fileImporter(isPresented: $options.showTrackPicker, allowedContentTypes: [.audio, .movie]) { result in
+        .sheet(item: $options.backingFor) { swap in
+            BackingTrackSheet(search: backingSearch, swap: swap,
+                              use: { useBacking($0, for: swap) },
+                              cancel: { options.backingFor = nil })
+        }
+        .alert(options.problem?.title ?? "", isPresented: Binding(
+            get: { options.problem != nil },
+            set: { shown in
+                if !shown, let problem = options.problem {
+                    options.dismissedProblem = problem
+                    options.problem = nil
+                }
+            }), presenting: options.problem) { problem in
+            problemButtons(problem)
+            Button("Not now", role: .cancel) {}
+        } message: { problem in
+            Text(problem.message)
+        }
+        .fileImporter(isPresented: $options.showFilePicker, allowedContentTypes: [.audio, .movie]) { result in
             switch result {
             case .success(let url):
-                openLocal(url)
+                if let song = library.add(url) { playSaved(song) }
             case .failure(let error):
                 options.importError = error.localizedDescription
             }
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 20) {
-            HStack(spacing: 10) {
-                Image(systemName: "waveform")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Palette.accent)
-                Text("Roomtone")
-                    .font(.system(size: 25, weight: .semibold, design: .serif))
-            }
-            Spacer()
-            Picker("Song source", selection: $options.source) {
-                ForEach(Source.allCases) { item in Text(item.rawValue).tag(item) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 222)
+    // MARK: Living room
 
-            Spacer()
-            if !options.showMixer {
-                connectionStatus
-            }
-            Button {
-                options.showMixer.toggle()
-            } label: {
-                Image(systemName: "sidebar.right")
-            }
-            .buttonStyle(RoomButton())
-            .help(options.showMixer ? "Hide mic controls" : "Show mic controls")
-            .accessibilityLabel(options.showMixer ? "Hide mic controls" : "Show mic controls")
-            Button {
-                NSApp.keyWindow?.toggleFullScreen(nil)
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-            }
-            .buttonStyle(RoomButton())
-            .help("Toggle full screen")
-            .accessibilityLabel("Toggle full screen")
+    private var livingRoom: some View {
+        let problem = options.importError ?? deck.error
+        return LivingRoomStage(room: room, deck: deck, lyrics: lyrics, tv: livingRoomTV, isPlaying: livingRoomPlaying,
+                               opening: options.opening != nil,
+                               note: problem ?? nowPlayingNote,
+                               noteIsProblem: problem != nil || options.playerError != nil,
+                               pairingCode: options.roomCodeImage,
+                               next: room.songs.upcoming.first.map { next in { room.advanceSong(expected: next.id) } }) {
+            playerArea
+        } songBook: { size in
+            KTVSongBook(room: room, library: library, downloader: downloader, search: search,
+                        query: $options.songInput, size: size,
+                        actions: SongBookActions(playSaved: playSaved,
+                                                 playVideo: { room.loadSong(KaraokeTrack(video: $0), autoplay: true) },
+                                                 add: { room.addSong(KaraokeTrack(video: $0)) },
+                                                 addFile: { options.showFilePicker = true }))
         }
-        .padding(.horizontal, 27)
-        .frame(height: 75)
+        .overlay(alignment: .top) { vocalNotice.padding(.top, 60) }
     }
 
-    private var localStage: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Text("Local audio")
-                    .font(.system(size: 31, weight: .medium, design: .serif))
-                Spacer()
-                LyricsMenu(store: lyrics)
-                Button {
-                    options.showDownloadForm = true
-                } label: {
-                    Label("Download from YouTube", systemImage: "arrow.down.circle")
-                }
-                .buttonStyle(RoomButton())
-                .popover(isPresented: $options.showDownloadForm, arrowEdge: .bottom) {
-                    YouTubeDownloadForm(downloader: downloader) { video in
-                        options.showDownloadForm = false
-                        download(video)
-                    }
-                }
-                Button {
-                    options.showTrackPicker = true
-                } label: {
-                    Label("Open backing track", systemImage: "folder")
-                }
-                .buttonStyle(RoomButton(filled: true))
-            }
-            DownloadStatus(downloader: downloader, open: openDownloaded)
-            exampleVideos
+    /// The song book's pages: search, then Up next and My songs.
+    private var songBook: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            songSearch
+                .padding(14)
+            Divider().overlay(Palette.ink.opacity(0.10))
+            SongSidebar(room: room, library: library, downloader: downloader,
+                        nowPlayingTitle: nowPlayingTitle, nowPlayingSaved: isSaved,
+                        play: playSaved, addFile: { options.showFilePicker = true })
+        }
+    }
 
+    /// Play, position, key, vocals and lyrics for a saved song, under the TV.
+    private var songControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TrackTransport(deck: deck)
+            HStack(spacing: 14) {
+                keyControls.fixedSize()
+                Spacer(minLength: 0)
+                LyricsMenu(store: lyrics)
+            }
+            VocalVersionPicker(deck: deck)
+        }
+    }
+
+    // MARK: Vocals notice
+
+    /// A short note while the singer is on because the instrumental isn't made yet, and when the instrumental takes over.
+    @ViewBuilder
+    private var vocalNotice: some View {
+        if case .saved = options.nowPlaying, options.opening == nil {
+            if deck.switchedToInstrumental {
+                notice("checkmark.circle", "The instrumental is ready. The singer is off now.", closable: false)
+            } else if deck.version == .original, deck.wantedVersion != nil, options.noticeClosedFor != deck.sourceURL {
+                notice("person.wave.2", instrumentalWait, closable: true)
+            }
+        }
+    }
+
+    private var instrumentalWait: String {
+        var text = "The instrumental isn’t ready yet, so the singer is on. It switches by itself"
+        if let running = remover.running, running.source == deck.sourceURL, let left = remover.secondsLeft {
+            text += left < 60 ? " in under a minute" : " in about \(VocalVersionPicker.minutes(left))"
+        }
+        return text + "."
+    }
+
+    private func notice(_ icon: String, _ text: String, closable: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Palette.accent)
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            if closable {
+                Button("OK") { options.noticeClosedFor = deck.sourceURL }
+                    .buttonStyle(RoomButton())
+            }
+        }
+        .task(id: deck.sourceURL) {
+            // It hides by itself after a while; the song still switches when the instrumental is ready.
+            guard closable, let source = deck.sourceURL else { return }
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { options.noticeClosedFor = source }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.ink.opacity(0.15)))
+        .frame(maxWidth: 560)
+        .animation(.easeInOut(duration: 0.3), value: deck.switchedToInstrumental)
+    }
+
+    /// What the living room's TV shows: the current song, as a YouTube video or a saved one.
+    private var livingRoomTV: LivingRoomTV {
+        switch options.nowPlaying {
+        case .nothing: .off
+        case .youtube(let entry): .youtube(title: entry.track.name)
+        // The getting-ready card sits on the TV like a YouTube video does.
+        case .preparing(let pending): .youtube(title: pending.title)
+        case .saved(let song): .saved(title: song.title, video: options.opening == nil ? options.localVideo : nil)
+        }
+    }
+
+    /// A song is playing, so the room wakes up.
+    private var livingRoomPlaying: Bool {
+        switch options.nowPlaying {
+        case .nothing, .preparing: false
+        case .youtube: options.playback == .playing
+        case .saved: deck.isPlaying
+        }
+    }
+
+    // MARK: Stage
+
+    private var nowPlayingTitle: String? {
+        switch options.nowPlaying {
+        case .nothing: nil
+        case .youtube(let entry): entry.track.name
+        case .preparing(let pending): pending.title
+        case .saved(let song): song.title
+        }
+    }
+
+    /// A YouTube video is playing, so downloads hold back.
+    private var isStreaming: Bool {
+        if case .youtube = options.nowPlaying { return options.playback == .playing }
+        return false
+    }
+
+    /// False while the song on stage is still getting ready.
+    private var isSaved: Bool {
+        if case .preparing = options.nowPlaying { return false }
+        return true
+    }
+
+    private var nowPlayingNote: String {
+        switch options.nowPlaying {
+        case .nothing:
+            return "Open 點歌 SONG BOOK to search, or pick from My songs."
+        case .youtube(let entry):
+            if let error = options.playerError { return error }
+            let state = options.playback.map { $0.label + " · " } ?? ""
+            if BackingTracks.isBacking(entry.video, title: entry.track.name) { return state + "Playing a backing track from YouTube." }
+            return state + "Playing from YouTube, with the singer."
+        case .preparing(let pending):
+            if let problem = failure(of: pending) { return problem.title }
+            return "Getting ready · " + preparingStep(pending).text
+        case .saved:
+            return options.opening != nil ? "Opening…" : "Saved on this Mac. Change the key or remove the singer below."
+        }
+    }
+
+    @ViewBuilder
+    private var playerArea: some View {
+        switch options.nowPlaying {
+        case .nothing:
+            VStack(spacing: 14) {
+                Image(systemName: "music.mic")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(Palette.accent)
+                Text("Find a song to sing")
+                    .font(.system(size: 24, design: .serif))
+                Text("Search YouTube above, or play something from My songs on the left.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.panel)
+        case .preparing(let pending):
+            preparingPanel(pending)
+        case .youtube(let current):
+            YouTubePlayer(entry: current,
+                          playOnLoad: room.autoplaySong == current.id || options.playAsIs.contains(current.id.uuidString),
+                          volume: mixerBinding(.music),
+                          failed: { message in
+                              if room.songs.current?.id == current.id { options.playerError = message }
+                          },
+                          stateChanged: { state in
+                              guard room.songs.current?.id == current.id else { return }
+                              options.playback = state
+                              if state == .playing { options.playerError = nil }
+                          })
+                .background(.black)
+        case .saved(let song):
             Group {
                 if let video = options.localVideo {
                     LocalVideoView(url: video, position: deck.position, isPlaying: deck.isPlaying)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 17))
-                        .accessibilityLabel(deck.title ?? "Video")
+                        .accessibilityLabel(song.title)
                 } else {
                     VStack(spacing: 15) {
                         Image(systemName: "waveform")
                             .font(.system(size: 34, weight: .light))
                             .foregroundStyle(Palette.accent)
                             .accessibilityHidden(true)
-                        Text(deck.title ?? "Choose a backing track")
-                            .font(.system(size: 38, weight: .medium, design: .serif))
+                        Text(song.title)
+                            .font(.system(size: 34, weight: .medium, design: .serif))
                             .multilineTextAlignment(.center)
                             .lineLimit(3)
-                        if deck.title == nil {
-                            Text("Open a WAV, MP3, M4A, or AAC file or an MP4 video to play it and change its key.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Palette.muted)
-                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(24)
                     .background(
                         RadialGradient(colors: [Color(red: 0.26, green: 0.13, blue: 0.21), Palette.panel],
-                                       center: .topLeading, startRadius: 0, endRadius: 700),
-                        in: RoundedRectangle(cornerRadius: 17)
+                                       center: .topLeading, startRadius: 0, endRadius: 700)
                     )
-                    .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(Palette.ink.opacity(0.12)) }
                 }
             }
             .overlay(alignment: .bottom) {
                 LyricsOverlay(store: lyrics, position: deck.position)
-                    .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 17, bottomTrailingRadius: 17))
             }
-
-            if let error = options.importError ?? deck.error {
-                Text(error).foregroundStyle(Palette.accent).font(.system(size: 13))
-            }
-
-            keyControls
-            VocalVersionPicker(deck: deck)
-            HStack(spacing: 14) {
-                Button {
-                    deck.toggle()
-                } label: {
-                    Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
-                        .frame(width: 17)
+            .overlay {
+                if options.opening != nil {
+                    ProgressView().controlSize(.large)
                 }
-                .buttonStyle(RoomButton(filled: true))
-                .disabled(deck.duration <= 0)
-                .accessibilityLabel(deck.isPlaying ? "Pause backing track" : "Play backing track")
-                .keyboardShortcut(.space, modifiers: [])
-
-                Text(deck.timeLabel(deck.position))
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                Slider(value: Binding(get: { deck.position }, set: { deck.seek(to: $0) }), in: 0...max(deck.duration, 1))
-                    .accessibilityLabel("Track position")
-                    .tint(Palette.accent)
-                    .disabled(deck.duration <= 0)
-                Text(deck.timeLabel(deck.duration))
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Palette.muted)
-                Button {
-                    deck.seek(to: 0)
-                } label: {
-                    Image(systemName: "backward.end.fill")
-                }
-                .buttonStyle(RoomButton())
-                .disabled(deck.duration <= 0)
-                .accessibilityLabel("Restart backing track")
             }
         }
-        .padding(27)
     }
 
     private var keyControls: some View {
         HStack(spacing: 10) {
-            Text("Song key").font(.system(size: 13, weight: .semibold))
+            Text("Key")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 62, alignment: .leading)
             Button {
                 deck.setKey(deck.semitones - 1)
             } label: {
-                Label("Key down", systemImage: "minus")
+                Label("Lower", systemImage: "minus")
             }
             .buttonStyle(RoomButton())
             .disabled(deck.semitones == LocalTrackDeck.keyRange.lowerBound)
 
             Text(keyLabel)
                 .font(.system(size: 13, weight: .medium, design: .monospaced))
-                .frame(minWidth: 105)
+                .frame(minWidth: 92)
                 .accessibilityLabel("Song key \(keyLabel)")
 
             Button {
                 deck.setKey(deck.semitones + 1)
             } label: {
-                Label("Key up", systemImage: "plus")
+                Label("Higher", systemImage: "plus")
             }
             .buttonStyle(RoomButton())
             .disabled(deck.semitones == LocalTrackDeck.keyRange.upperBound)
@@ -292,176 +419,304 @@ private struct StageView: View {
         return offset + (abs(deck.semitones) == 1 ? " semitone" : " semitones")
     }
 
-    private var youtubeStage: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("YouTube karaoke").font(.system(size: 31, weight: .medium, design: .serif))
-            songSearch
-            DownloadStatus(downloader: downloader, open: openDownloaded)
-            queueControls
-            if let current = room.songs.current {
-                YouTubePlayer(entry: current,
-                              playOnLoad: room.autoplaySong == current.id && options.suspendedSong != current.id,
-                              volume: mixerBinding(.music),
-                              failed: { message in
-                                  if room.songs.current?.id == current.id { options.playerError = message }
-                              },
-                              stateChanged: { state in
-                                  guard room.songs.current?.id == current.id else { return }
-                                  options.playback = state
-                                  if state == .playing { options.playerError = nil }
-                              })
-                    .frame(minHeight: 245, maxHeight: .infinity)
-                    .background(.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                HStack {
-                    Text(options.playerError ?? "Download a song to change its key or remove the vocals in Local audio.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(options.playerError == nil ? Palette.muted : Palette.accent)
-                    Spacer()
-                    Button {
-                        download(current.track.video)
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Palette.accent)
-                    .disabled(downloader.isBusy)
-                    .help("Save this video to the Mac with yt-dlp.")
-                    Link(destination: current.track.video.watchURL) {
-                        Label("Open in YouTube", systemImage: "arrow.up.right")
-                    }
-                    .foregroundStyle(Palette.accent)
-                }
-            } else {
-                VStack(spacing: 14) {
-                    Image(systemName: "play.rectangle")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(Palette.accent)
-                    Text("Find a backing track")
-                        .font(.system(size: 24, design: .serif))
-                    Text("Add songs to the queue, then choose Play first song.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Palette.muted)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Palette.panel, in: RoundedRectangle(cornerRadius: 17))
-            }
-        }
-        .padding(27)
-    }
+    // MARK: Search
 
     private var songSearch: some View {
         let track = YouTubeVideo(link: options.songInput).map(KaraokeTrack.init(video:))
-        let matches = track == nil ? KaraokeTrack.search(options.songInput) : []
         let browserSearch = KaraokeTrack.searchURL(options.songInput)
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                TextField("Search song or artist, or paste a YouTube link", text: $options.songInput)
+                TextField("Search a song or artist, or paste a YouTube link", text: $options.songInput)
                     .textFieldStyle(.plain)
                     .padding(11)
                     .background(Palette.panel, in: RoundedRectangle(cornerRadius: 9))
-                    .onSubmit {
-                        if let track {
-                            room.loadSong(track)
-                        } else if search.hasKey, browserSearch != nil {
-                            searchYouTube()
-                        } else if matches.isEmpty, let browserSearch {
-                            NSWorkspace.shared.open(browserSearch)
-                        }
-                    }
-                    .popover(isPresented: $options.showResults, arrowEdge: .bottom) {
-                        YouTubeResultsPanel(search: search, input: options.songInput, queue: room.songs,
-                                            browserSearch: browserSearch,
-                                            add: { room.addSong(KaraokeTrack(video: $0.video)) },
-                                            play: { room.loadSong(KaraokeTrack(video: $0.video)) })
+                    .onSubmit { submitSearch(track: track, browserSearch: browserSearch) }
+                    .popover(isPresented: $options.showResults, arrowEdge: .trailing) {
+                        SongResultsPanel(search: search, downloader: downloader, library: library,
+                                         input: options.songInput, queue: room.songs, browserSearch: browserSearch,
+                                         playSaved: { song in
+                                             options.showResults = false
+                                             playSaved(song)
+                                         },
+                                         add: { room.addSong(KaraokeTrack(video: $0.video)) },
+                                         play: { result in
+                                             options.showResults = false
+                                             room.loadSong(KaraokeTrack(video: result.video), autoplay: true)
+                                         })
                     }
                 if let track {
-                    Button("Load video") { room.loadSong(track) }.buttonStyle(RoomButton())
+                    Button("Play") { room.loadSong(track, autoplay: true) }
+                        .buttonStyle(RoomButton())
+                    Button("Add to Up next") { room.addSong(track) }
+                        .buttonStyle(RoomButton(filled: true))
+                } else {
                     Button {
-                        download(track.video)
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                    }
-                    .buttonStyle(RoomButton())
-                    .disabled(downloader.isBusy)
-                    .help("Save this video to the Mac, then play it in Local audio to change its key or remove the vocals.")
-                    Button("Add to queue") { room.addSong(track) }.buttonStyle(RoomButton(filled: true))
-                } else if search.hasKey, browserSearch != nil {
-                    Button {
-                        searchYouTube()
+                        submitSearch(track: nil, browserSearch: browserSearch)
                     } label: {
                         Label("Search", systemImage: "magnifyingglass")
                     }
                     .buttonStyle(RoomButton(filled: true))
-                    .help("Find karaoke videos on YouTube that play in Roomtone.")
-                } else if let browserSearch {
-                    Button {
-                        NSWorkspace.shared.open(browserSearch)
-                    } label: {
-                        Label("Search YouTube", systemImage: "arrow.up.right")
-                    }
-                    .buttonStyle(RoomButton())
-                    .help("Open backing track results in your browser, then paste a video link here.")
+                    .disabled(browserSearch == nil)
                 }
             }
+        }
+    }
 
-            if !matches.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(matches) { song in
-                        Button {
-                            room.addSong(song)
-                        } label: {
-                            Label(song.name + " · 伴奏", systemImage: "plus")
-                        }
-                        .buttonStyle(RoomButton())
-                        .accessibilityLabel("Add \(song.name) to queue")
-                        .help("\(song.artist ?? "") · Add instrumental karaoke to queue")
+    private func submitSearch(track: KaraokeTrack?, browserSearch: URL?) {
+        if let track {
+            room.loadSong(track, autoplay: true)
+        } else if browserSearch != nil {
+            if search.hasKey { search.search(options.songInput) }
+            options.showResults = true
+        }
+    }
+
+    // MARK: Playing songs
+
+    /// Plays a song from My songs. A saved YouTube song becomes the current song, so the iPhone shows it too.
+    private func playSaved(_ song: SavedSong) {
+        options.autoplay = song.id
+        if let video = song.video {
+            room.loadSong(KaraokeTrack(video: video))
+        } else {
+            prepare(PendingSong(entry: nil, local: song), force: true)
+        }
+    }
+
+    private func currentSongChanged() {
+        resetPlayerStatus()
+        downloader.stage = nil
+        options.problem = nil
+        options.dismissedProblem = nil
+        guard let current = room.songs.current else {
+            let fromQueue: Bool
+            switch options.nowPlaying {
+            case .youtube: fromQueue = true
+            case .preparing(let pending): fromQueue = pending.entry != nil
+            case .nothing, .saved: fromQueue = false
+            }
+            if fromQueue {
+                options.nowPlaying = .nothing
+                VocalRemover.shared.playing = nil
+            }
+            return
+        }
+        downloader.stage = current.video
+        prepare(PendingSong(entry: current, local: nil), force: true)
+    }
+
+    /// Tells the vocal remover which saved songs are coming up, so their versions are made in that order.
+    /// Queued songs also download by themselves, and their instrumental always gets made, whichever you usually choose.
+    private func updateUpNext() {
+        VocalRemover.shared.upNext = room.songs.upcoming.compactMap { library.song(for: $0.video)?.preparedAudio }
+        downloader.upNext = room.songs.upcoming.map(\.video)
+        autoSave(room.songs.upcoming.map(\.video))
+        for entry in room.songs.upcoming {
+            guard let song = library.song(for: entry.video), !BackingTracks.isBacking(song),
+                  let audio = song.preparedAudio else { continue }
+            guard VocalRemover.shared.failure(.demucs, for: audio) == nil else { continue }
+            VocalRemover.shared.make(.demucs, for: audio, asked: false)
+        }
+    }
+
+    /// Starts saving queued YouTube songs that aren't saved. Each is asked for once,
+    /// so a song you stopped saving, or one that failed, isn't tried again by itself.
+    private func autoSave(_ videos: [YouTubeVideo]) {
+        let new = videos.filter { video in
+            library.song(for: video) == nil && downloader.download(for: video) == nil
+                && options.autoSaved.insert(video.id).inserted
+        }
+        if !new.isEmpty { downloader.save(new) }
+    }
+
+    // MARK: Getting the song ready
+
+    /// How close a song is to ready to sing.
+    private enum Readiness {
+        /// Downloaded. It plays with or without the singer, as you usually choose.
+        case ready(SavedSong)
+        /// You chose to sing it from YouTube, with the singer, since it couldn't be downloaded.
+        case youtube
+        /// Still downloading, or stuck on a failed download to ask you about.
+        case waiting(StageProblem?)
+    }
+
+    /// The saved copy of a song, if there is one yet.
+    private func savedCopy(_ pending: PendingSong) -> SavedSong? {
+        pending.local ?? pending.entry.flatMap { library.song(for: $0.video) }
+    }
+
+    private func readiness(of pending: PendingSong) -> Readiness {
+        if let song = savedCopy(pending) { return .ready(song) }
+        guard let video = pending.entry?.video else { return .waiting(nil) }
+        if options.playAsIs.contains(pending.key) { return .youtube }
+        if case .failed(let message) = downloader.download(for: video)?.state {
+            return .waiting(StageProblem(pending: pending, message: message))
+        }
+        return .waiting(nil)
+    }
+
+    private func failure(of pending: PendingSong) -> StageProblem? {
+        if case .waiting(let problem) = readiness(of: pending) { return problem }
+        return nil
+    }
+
+    /// Plays a song once it's downloaded. Until then the stage shows how the download is going, and it goes
+    /// ahead of other songs. If it fails, Roomtone asks what to do.
+    private func prepare(_ pending: PendingSong, force: Bool = false) {
+        if let entry = pending.entry, room.songs.current?.id != entry.id { return }
+        switch readiness(of: pending) {
+        case .ready(let song):
+            if !force, case .saved(let shown) = options.nowPlaying, shown.id == song.id { return }
+            if let entry = pending.entry, room.autoplaySong == entry.id { options.autoplay = song.id }
+            options.problem = nil
+            options.dismissedProblem = nil
+            open(song)
+        case .youtube:
+            guard let entry = pending.entry else { return }
+            if !force, case .youtube(let shown) = options.nowPlaying, shown.id == entry.id { return }
+            deck.pause()
+            options.opening = nil
+            options.problem = nil
+            VocalRemover.shared.playing = nil
+            options.nowPlaying = .youtube(entry)
+        case .waiting(let problem):
+            if force || options.nowPlaying != .preparing(pending) {
+                deck.pause()
+                options.opening = nil
+                options.importError = nil
+                options.nowPlaying = .preparing(pending)
+            }
+            if let problem {
+                if options.problem != problem, options.dismissedProblem != problem { options.problem = problem }
+            } else {
+                options.problem = nil
+                options.dismissedProblem = nil
+            }
+            VocalRemover.shared.playing = nil
+            if let video = pending.entry?.video, downloader.download(for: video) == nil { downloader.save(video) }
+        }
+    }
+
+    private func checkStage() {
+        if case .preparing(let pending) = options.nowPlaying { prepare(pending) }
+    }
+
+    /// How the download is going, for the getting-ready card.
+    private func preparingStep(_ pending: PendingSong) -> (text: String, progress: Double?) {
+        guard let video = pending.entry?.video, let item = downloader.download(for: video) else {
+            return ("Starting the download…", nil)
+        }
+        switch item.state {
+        case .waiting: return ("Waiting to download", nil)
+        case .starting: return ("Starting the download…", nil)
+        case .saving: return ("Downloading · \(Int(item.progress * 100))%", item.progress)
+        case .finishing: return ("Finishing the download…", 1)
+        case .failed: return ("Couldn’t download", nil)
+        }
+    }
+
+    private func preparingPanel(_ pending: PendingSong) -> some View {
+        let problem = failure(of: pending)
+        let step = preparingStep(pending)
+        return VStack(spacing: 14) {
+            Image(systemName: problem == nil ? "music.mic" : "exclamationmark.triangle")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(Palette.accent)
+                .accessibilityHidden(true)
+            Text(pending.title)
+                .font(.system(size: 24, weight: .medium, design: .serif))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+            if let problem {
+                Text(problem.message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.muted)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+                HStack(spacing: 8) { problemButtons(problem) }
+                    .buttonStyle(RoomButton())
+            } else {
+                Text(step.text).font(.system(size: 14, weight: .medium))
+                Group {
+                    if let progress = step.progress {
+                        ProgressView(value: progress)
+                    } else {
+                        ProgressView(value: 0).opacity(0.4)
                     }
                 }
-            } else if track == nil {
-                Text(search.hasKey
-                     ? "Press Return to find karaoke videos on YouTube."
-                     : "Search YouTube for more backing tracks, then paste the video link.")
+                .tint(Palette.accent)
+                .frame(width: 260)
+                Text("It starts by itself when it’s ready.")
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.muted)
             }
         }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.panel)
     }
 
-    private func searchYouTube() {
-        search.search(options.songInput)
-        options.showResults = true
-    }
-
-    /// Two music videos bundled with the app, for trying video playback, key changes and vocal removal.
-    private static let examples = ["我是機車少女 - Last Summer (月亮惹的禍)", "海豚刑警 - 安平之光"]
-        .compactMap { Bundle.main.url(forResource: $0, withExtension: "mp4") }
-
-    @ViewBuilder private var exampleVideos: some View {
-        if !Self.examples.isEmpty {
-            HStack(spacing: 8) {
-                Text("Examples")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Palette.muted)
-                ForEach(Self.examples, id: \.self) { url in
-                    Button {
-                        openLocal(url)
-                    } label: {
-                        Label(url.deletingPathExtension().lastPathComponent, systemImage: "film")
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(RoomButton(filled: options.localFile == url))
-                }
+    /// The choices when a song can't be got ready: try again, sing it as it is, sing a backing track, or move on.
+    @ViewBuilder
+    private func problemButtons(_ problem: StageProblem) -> some View {
+        Button("Try again") { retry(problem) }
+        Button("Play from YouTube") { playAsIs(problem.pending) }
+            .help("Plays the song with its singer still in.")
+        Button("Find 伴奏 version") {
+            options.problem = nil
+            options.dismissedProblem = problem
+            // Let the alert close before the sheet opens.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                options.backingFor = BackingSwap(entry: problem.pending.entry, title: problem.pending.title)
+            }
+        }
+        if let next = room.songs.upcoming.first, problem.pending.entry != nil {
+            Button("Skip song") {
+                options.problem = nil
+                room.advanceSong(expected: next.id)
             }
         }
     }
 
-    /// Opens an audio file or a video in Local audio. A video's picture plays along with its sound.
-    /// The deck plays a video's sound from an M4A copy, which the vocal remover also uses,
+    private func retry(_ problem: StageProblem) {
+        options.problem = nil
+        options.dismissedProblem = nil
+        if let video = problem.pending.entry?.video { downloader.save(video) }
+        checkStage()
+    }
+
+    private func playAsIs(_ pending: PendingSong) {
+        options.problem = nil
+        options.dismissedProblem = nil
+        options.playAsIs.insert(pending.key)
+        prepare(pending, force: true)
+    }
+
+    /// Plays the backing track in the song's place: in Up next if it's waiting, or now if it's on stage.
+    private func useBacking(_ video: YouTubeVideo, for swap: BackingSwap) {
+        options.backingFor = nil
+        BackingTracks.mark(video)
+        let track = KaraokeTrack(video: video)
+        if let entry = swap.entry, room.songs.upcoming.contains(where: { $0.id == entry.id }) {
+            room.replaceSong(entry.id, with: track)
+        } else if swap.entry == nil || swap.entry?.id == room.songs.current?.id {
+            room.loadSong(track, autoplay: true)
+        } else {
+            room.addSong(track)
+        }
+    }
+
+    /// Opens a saved song in the player. A video's picture plays along with its sound.
+    /// The sound plays from an M4A copy, which the vocal remover also uses,
     /// because AVAudioFile reads only part of the sound in many MP4s.
-    private func openLocal(_ url: URL) {
+    private func open(_ song: SavedSong) {
+        let url = song.file
+        deck.pause()
         options.importError = nil
         options.opening = url
+        options.nowPlaying = .saved(song)
         Task {
             let hasVideo = await LocalVideoView.hasVideo(url)
             var audio = url
@@ -470,7 +725,10 @@ private struct StageView: View {
                     audio = try await VideoAudio.audioFile(for: url)
                 } catch {
                     if options.opening == url {
+                        // Don't leave the last song's picture and sound behind this one's title.
                         options.opening = nil
+                        options.localVideo = nil
+                        deck.close()
                         options.importError = "Couldn’t read the sound in that video."
                     }
                     return
@@ -478,200 +736,63 @@ private struct StageView: View {
             }
             guard options.opening == url else { return }  // Something else was chosen meanwhile.
             options.opening = nil
-            guard deck.open(audio) else { return }
-            lyrics.load(for: url)
-            options.source = .local
-            options.localFile = url
             options.localVideo = hasVideo ? url : nil
+            guard deck.open(audio, title: song.title,
+                            asIs: BackingTracks.isBacking(song)) else { return }
+            lyrics.load(for: url)
+            alignLyrics(audio)
+            fetchLyrics(for: song)
+            if options.autoplay == song.id {
+                options.autoplay = nil
+                deck.start()
+            }
         }
     }
 
-    private func download(_ video: YouTubeVideo) {
-        downloader.download(video) { file in
-            // Don't cut off a song that's playing; the status line offers the file instead.
-            let youtubePlaying = options.source == .youtube && options.playback == .playing
-            guard !deck.isPlaying, !youtubePlaying else { return }
-            openDownloaded(file)
+    // MARK: Lyrics
+
+    /// Lines up online lyrics with the singing once the song's separated voice is ready.
+    private func alignLyrics(_ audio: URL) {
+        for version in [VocalVersion.demucs, .roformer] {
+            guard let vocals = VocalRemover.instrumentalURL(for: audio, version: version)?
+                .deletingLastPathComponent().appending(path: "vocals.wav"),
+                  FileManager.default.fileExists(atPath: vocals.path(percentEncoded: false)) else { continue }
+            lyrics.align(vocals: vocals)
+            return
         }
     }
 
-    private func openDownloaded(_ file: URL) {
-        downloader.clear()
-        openLocal(file)
-    }
-
-    private var queueControls: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                if let song = room.songs.current?.track {
-                    Text(options.playback.map { $0.label + " · " + song.name } ?? song.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                }
-                Text(room.songs.upcoming.first.map { "Up next · " + $0.track.name } ?? "Queue is empty")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 10)
-            Button {
-                options.showQueue.toggle()
-            } label: {
-                Label("Queue (\(room.songs.upcoming.count))", systemImage: "list.bullet")
-            }
-            .buttonStyle(RoomButton())
-            .popover(isPresented: $options.showQueue) { queueList }
-
-            Button {
-                if let next = room.songs.upcoming.first { room.advanceSong(expected: next.id) }
-            } label: {
-                Label(room.songs.current == nil ? "Play first song" : "Next song",
-                      systemImage: room.songs.current == nil ? "play.fill" : "forward.end.fill")
-            }
-            .buttonStyle(RoomButton(filled: true))
-            .disabled(room.songs.upcoming.isEmpty)
+    /// Looks up timed lyrics online, once, for a downloaded YouTube song, and shows them if it's on stage.
+    private func fetchLyrics(for song: SavedSong) {
+        guard song.video != nil, OnlineLyrics.shouldLook(for: song.file),
+              options.lyricsLookups.insert(song.id).inserted else { return }
+        Task {
+            guard await OnlineLyrics.fetch(for: song.file, title: song.title),
+                  case .saved(let shown) = options.nowPlaying, shown.id == song.id, options.opening == nil else { return }
+            lyrics.load(for: song.file)
+            if let audio = deck.sourceURL { alignLyrics(audio) }
         }
     }
 
-    private var queueList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if room.songs.upcoming.isEmpty {
-                    Text("Queue is empty").foregroundStyle(Palette.muted)
-                }
-                ForEach(room.songs.upcoming) { entry in
-                    HStack {
-                        Text(entry.track.name).lineLimit(1)
-                        Spacer()
-                        Button {
-                            room.removeSong(entry.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                        }
-                        .buttonStyle(RoomButton())
-                        .accessibilityLabel("Remove \(entry.track.name) from queue")
-                    }
+    /// A song finished saving: it's in My songs now, and its fast karaoke version gets made.
+    /// If it's the song on stage, it plays once the singer is removed.
+    private func songSaved(_ video: YouTubeVideo, _ file: URL) {
+        library.reload()
+        library.markFresh(video)
+        if let song = library.song(for: video) { fetchLyrics(for: song) }
+        Task {
+            if let audio = try? await VideoAudio.audioFile(for: file) {
+                updateUpNext()
+                if !BackingTracks.isBacking(video, title: file.deletingPathExtension().lastPathComponent) {
+                    VocalRemover.shared.make(.demucs, for: audio, asked: false)
                 }
             }
-            .padding(14)
-        }
-        .frame(idealHeight: 155, maxHeight: 255)
-        .frame(width: 275)
-    }
-
-    private var roomPanel: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 21) {
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("Microphone").font(.system(size: 23, weight: .semibold, design: .serif))
-                    connectionStatus
-                    if let issue = room.audioIssue {
-                        Text(issue).font(.system(size: 12)).foregroundStyle(Palette.accent)
-                    }
-                }
-
-                if case .failed(let message) = room.status {
-                    Text(message).font(.system(size: 13)).foregroundStyle(Palette.accent)
-                    Button("Try again") { room.start() }.buttonStyle(RoomButton())
-                } else if room.status == .waiting || room.status == .starting {
-                    VStack(spacing: 12) {
-                        if let qr = options.roomCodeImage {
-                            Image(nsImage: qr)
-                                .interpolation(.none)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 126, height: 126)
-                                .padding(10)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 11))
-                                .accessibilityLabel("Room pairing QR code")
-                        }
-                        Text("Scan in Roomtone Mic on your iPhone.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.muted)
-                            .multilineTextAlignment(.center)
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(room.ticket.code, forType: .string)
-                            options.copied = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { options.copied = false }
-                        } label: {
-                            Label(options.copied ? "Copied" : "Copy pairing code", systemImage: options.copied ? "checkmark" : "doc.on.doc")
-                        }
-                        .buttonStyle(RoomButton())
-                    }
-                    .frame(maxWidth: .infinity)
-                } else {
-                    Button("Disconnect iPhone") { room.dropPhone() }
-                        .buttonStyle(RoomButton())
-                }
-
-                Divider()
-                VStack(alignment: .leading, spacing: 11) {
-                    HStack {
-                        Text("Mic level").font(.system(size: 13, weight: .semibold))
-                        Spacer()
-                        Button {
-                            room.setLevel(.muteOutput, room.muted ? 0 : 1)
-                        } label: {
-                            Image(systemName: room.muted ? "mic.slash.fill" : "mic.fill")
-                        }
-                        .buttonStyle(RoomButton(filled: room.muted))
-                        .help(room.muted ? "Unmute mic output" : "Mute mic output")
-                        .accessibilityLabel(room.muted ? "Unmute mic output" : "Mute mic output")
-                    }
-                    LevelMeter(level: room.peak, live: room.status == .live && !room.muted)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Microphone signal")
-                        .accessibilityValue("\(Int(room.peak * 100)) percent")
-                    Slider(value: mixerBinding(.mic), in: 0...1, step: 0.01)
-                        .accessibilityLabel("Mic volume")
-                        .tint(Palette.accent)
-
-                    MixerSlider(control: .noiseReduction, value: mixerBinding(.noiseReduction))
-                        .help("Softens breaths and isolated mouth clicks before echo and reverb.")
-                }
-
-                MixerSlider(control: .music, value: mixerBinding(.music))
-
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("KTV effects").font(.system(size: 15, weight: .semibold))
-                    voicePresets
-                    MixerSlider(control: .echo, value: mixerBinding(.echo))
-                    MixerSlider(control: .reverb, value: mixerBinding(.reverb))
-                }
-            }
-            .padding(23)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            checkStage()
         }
     }
 
     private func mixerBinding(_ control: MixerControl) -> Binding<Double> {
         Binding(get: { room.mixer.level(control) }, set: { room.setLevel(control, $0) })
-    }
-
-    private var voicePresets: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-            ForEach(VoicePreset.allCases) { preset in
-                let selected = room.voicePreset == preset
-                Button(preset.title) { room.setVoicePreset(preset) }
-                    .buttonStyle(PresetChip(selected: selected))
-                    .help(preset.summary)
-                    .accessibilityHint(preset.summary)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Sound")
-    }
-
-    private var connectionStatus: some View {
-        let live = room.status == .live && !room.muted
-        return HStack(spacing: 7) {
-            Circle().fill(live ? Palette.green : Palette.accent.opacity(0.65)).frame(width: 6, height: 6)
-            Text(room.status == .live && room.muted ? "Mic muted on Mac" : room.status.label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(live ? Palette.green : Palette.muted)
-        }
     }
 
     private func resetPlayerStatus() {
@@ -688,18 +809,159 @@ private struct StageView: View {
     }
 }
 
-private struct YouTubeResultsPanel: View {
+/// A song waiting to be ready to sing: one from the queue, or one from My songs that isn't in the queue.
+private struct PendingSong: Equatable {
+    let entry: KaraokeQueue.Entry?
+    let local: SavedSong?
+
+    var key: String { entry?.id.uuidString ?? local?.id ?? "" }
+    var title: String { local?.title ?? entry?.track.name ?? "" }
+}
+
+/// Why the song on stage can't play yet: its download failed. Roomtone asks what to do.
+private struct StageProblem: Equatable {
+    let pending: PendingSong
+    let message: String
+
+    var title: String { "Couldn’t download “\(pending.title)”" }
+}
+
+/// A song that "Find a 伴奏 version" is looking for a backing track for.
+private struct BackingSwap: Identifiable {
+    let id = UUID()
+    /// Its place in the queue. Nil for a song from My songs that isn't in the queue; the backing track then plays now.
+    let entry: KaraokeQueue.Entry?
+    let title: String
+}
+
+/// Searches YouTube for a backing track of a song whose singer isn't removed yet, and plays the one you pick in its place.
+private struct BackingTrackSheet: View {
     @ObservedObject var search: YouTubeSearch
+    let swap: BackingSwap
+    let use: (YouTubeVideo) -> Void
+    let cancel: () -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let pasted = YouTubeVideo(link: query)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Find a 伴奏 version").font(.system(size: 19, weight: .semibold, design: .serif))
+                Text("Pick a backing track to play in place of “\(swap.title)”. It plays as it is, without removing anything.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    TextField("Search YouTube, or paste a link", text: $query)
+                        .textFieldStyle(.plain)
+                        .padding(9)
+                        .background(Palette.panel, in: RoundedRectangle(cornerRadius: 8))
+                        .onSubmit { if let pasted { use(pasted) } else { run() } }
+                    if let pasted {
+                        Button("Use this link") { use(pasted) }
+                            .buttonStyle(RoomButton(filled: true))
+                    } else {
+                        Button {
+                            run()
+                        } label: {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .buttonStyle(RoomButton(filled: true))
+                        .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .padding(16)
+            Divider().overlay(Palette.ink.opacity(0.10))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) { results }
+                    .padding(8)
+            }
+            Divider().overlay(Palette.ink.opacity(0.10))
+            HStack {
+                if let url = KaraokeTrack.searchURL(query) {
+                    Link(destination: url) {
+                        Label("Open in browser", systemImage: "arrow.up.right")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.accent)
+                }
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .buttonStyle(RoomButton())
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 580, height: 500)
+        .background(Palette.canvas)
+        .foregroundStyle(Palette.ink)
+        .onAppear {
+            query = KaraokeTrack.backingQuery(forTitle: swap.title)
+            run()
+        }
+    }
+
+    private func run() {
+        search.search(query)
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if !search.hasKey {
+            note("Searching inside Roomtone needs a YouTube API key. Open the search in your browser, then paste a video link above.")
+        } else if !search.shows(query) {
+            note("Press Return to search.")
+        } else if search.searching {
+            ProgressView().frame(maxWidth: .infinity).padding(30)
+        } else if let failure = search.failure {
+            switch failure {
+            case .quota: note("Today’s 100 YouTube searches are used up. Open the search in your browser, then paste a link above.", error: true)
+            case .offline: note("YouTube couldn’t be reached. Check your connection.", error: true)
+            case .rejected(let reason): note("YouTube refused the search: \(reason)", error: true)
+            }
+        } else if search.results.isEmpty {
+            note("No backing tracks that play in Roomtone. Try other words, or open the search in your browser.")
+        } else {
+            ForEach(search.results) { result in
+                HStack(spacing: 8) {
+                    YouTubeResultLabel(result: result)
+                    Button("Use this") { use(result.video) }
+                        .buttonStyle(RoomButton(filled: true))
+                        .accessibilityLabel("Use \(result.title)")
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    private func note(_ text: String, error: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(error ? Palette.accent : Palette.muted)
+            .multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// Search results: matching songs in My songs first, then YouTube.
+private struct SongResultsPanel: View {
+    @ObservedObject var search: YouTubeSearch
+    @ObservedObject var downloader: VideoDownloader
+    @ObservedObject var library: SongLibrary
     let input: String
     let queue: KaraokeQueue
     let browserSearch: URL?
+    let playSaved: (SavedSong) -> Void
     let add: (YouTubeSearchResult) -> Void
     let play: (YouTubeSearchResult) -> Void
 
     var body: some View {
+        let saved = library.matches(input)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("YouTube karaoke").font(.system(size: 15, weight: .semibold))
+                Text("Results").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if let browserSearch {
                     Link(destination: browserSearch) {
@@ -711,29 +973,53 @@ private struct YouTubeResultsPanel: View {
             }
             .padding(14)
             Divider().overlay(Palette.ink.opacity(0.10))
-            Group {
-                if !search.shows(input) {
-                    note("Press Return to search for “\(input.trimmingCharacters(in: .whitespacesAndNewlines))”.")
-                } else if search.searching {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let failure = search.failure {
-                    note(Self.message(failure), error: true)
-                } else if search.results.isEmpty {
-                    note("No karaoke videos that play in Roomtone. Try other words or open the search in your browser.")
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 4) {
-                            ForEach(search.results) { result in row(result) }
-                        }
-                        .padding(8)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if !saved.isEmpty {
+                        sectionLabel("In My songs")
+                        ForEach(saved) { savedRow($0) }
+                        sectionLabel("On YouTube")
                     }
+                    youtube
                 }
+                .padding(8)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 540, height: 430)
+        .frame(width: 580, height: 460)
         .background(Palette.canvas)
         .foregroundStyle(Palette.ink)
+    }
+
+    @ViewBuilder
+    private var youtube: some View {
+        if !search.hasKey {
+            note("Searching YouTube inside Roomtone needs a YouTube API key. Open the search in your browser, then paste a video link above.")
+        } else if !search.shows(input) {
+            note("Press Return to search YouTube for “\(input.trimmingCharacters(in: .whitespacesAndNewlines))”.")
+        } else if search.searching {
+            ProgressView().frame(maxWidth: .infinity).padding(30)
+        } else if let failure = search.failure {
+            note(Self.message(failure), error: true)
+        } else if search.results.isEmpty {
+            note("No videos that play in Roomtone. Try other words or open the search in your browser.")
+        } else {
+            ForEach(search.results) { result in row(result) }
+        }
+    }
+
+    private func savedRow(_ song: SavedSong) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.green)
+            Text(song.title).font(.system(size: 13)).lineLimit(2)
+            Spacer()
+            Button {
+                playSaved(song)
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            .buttonStyle(RoomButton(filled: true))
+        }
+        .padding(6)
     }
 
     private func row(_ result: YouTubeSearchResult) -> some View {
@@ -751,12 +1037,20 @@ private struct YouTubeResultsPanel: View {
             Button {
                 add(result)
             } label: {
-                Label(queued ? "Queued" : "Add", systemImage: queued ? "checkmark" : "plus")
+                Label(queued ? "Added" : "Up next", systemImage: queued ? "checkmark" : "plus")
             }
             .buttonStyle(RoomButton(filled: !queued))
-            .accessibilityLabel("Add \(result.title) to queue")
+            .accessibilityLabel("Add \(result.title) to Up next")
         }
         .padding(6)
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Palette.muted)
+            .padding(.horizontal, 6)
+            .padding(.top, 6)
     }
 
     private func note(_ text: String, error: Bool = false) -> some View {
@@ -765,7 +1059,7 @@ private struct YouTubeResultsPanel: View {
             .foregroundStyle(error ? Palette.accent : Palette.muted)
             .multilineTextAlignment(.center)
             .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
     }
 
     private static func message(_ failure: YouTubeSearch.Failure) -> String {
@@ -777,19 +1071,42 @@ private struct YouTubeResultsPanel: View {
     }
 }
 
-private struct PresetChip: ButtonStyle {
-    let selected: Bool
+// Roomtone › Settings: the fine-tuning most singers never need.
+private struct SoundSettingsView: View {
+    @ObservedObject var room: RoomHost
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .foregroundStyle(selected ? Palette.canvas : Palette.ink)
-            .background(selected ? Palette.accent : Palette.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-            .opacity(configuration.isPressed ? 0.72 : 1)
+    var body: some View {
+        let sound = room.voicePreset
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Echo and reverb").font(.system(size: 15, weight: .semibold))
+                Text("These set \(sound.title)’s mix of echo and reverb. Effect amount turns the mix up or down. Choosing a sound resets them.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                MixerSlider(control: .echo, value: binding(.echo))
+                MixerSlider(control: .reverb, value: binding(.reverb))
+                Button("Reset to \(sound.title)") { room.setVoicePreset(sound) }
+                    .buttonStyle(RoomButton())
+                    .disabled(room.mixer[.echo] == sound.echo && room.mixer[.reverb] == sound.reverb)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Mic cleanup").font(.system(size: 15, weight: .semibold))
+                MixerSlider(control: .noiseReduction, value: binding(.noiseReduction))
+                Text("Softens breaths and isolated mouth clicks before echo and reverb. Set it to 0% to turn cleanup off.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(24)
+        .frame(width: 380)
+        .background(Palette.canvas)
+        .foregroundStyle(Palette.ink)
+    }
+
+    private func binding(_ control: MixerControl) -> Binding<Double> {
+        Binding(get: { room.mixer.level(control) }, set: { room.setLevel(control, $0) })
     }
 }

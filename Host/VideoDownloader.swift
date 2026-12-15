@@ -1,38 +1,106 @@
 import AppKit
 import SwiftUI
 
-/// Saves a YouTube video to this Mac with yt-dlp, so Roomtone can play it as a local track
-/// and change its key or remove its vocals.
+/// Saves YouTube videos to this Mac with yt-dlp, so Roomtone can play them as local songs,
+/// change their key and remove the singer.
+///
+/// Several songs save at once: two at a time, or one while a YouTube video is playing, so it doesn't stall.
+/// Waiting songs go in this order: the YouTube song on stage, then Up next in play order,
+/// then the rest in the order you asked. A song that fails stays in the list to retry and holds nothing up.
 @MainActor
 final class VideoDownloader: ObservableObject {
-    enum Phase: Equatable {
-        case idle
-        case downloading
-        case ready(URL)
-        case failed(String)
+    struct Download: Identifiable, Equatable {
+        enum State: Equatable {
+            case waiting
+            /// yt-dlp is reading the video's page. This is most of the wait on a fast connection.
+            case starting
+            case saving
+            /// Joining the picture and sound into one file.
+            case finishing
+            case failed(String)
+        }
+
+        let video: YouTubeVideo
+        var title: String
+        var state = State.waiting
+        /// 0 to 1, by bytes across the picture and the sound.
+        var progress = 0.0
+
+        var id: String { video.id }
+        var isActive: Bool { state == .starting || state == .saving || state == .finishing }
+        var isFailed: Bool {
+            if case .failed = state { return true }
+            return false
+        }
     }
 
-    @Published private(set) var phase = Phase.idle
-    @Published private(set) var video: YouTubeVideo?
-    @Published private(set) var title: String?
-    @Published private(set) var percent: Int?
+    /// Saving now, then waiting in the order they'll start, then failed.
+    @Published private(set) var downloads: [Download] = []
+
+    /// Called for each song that is saved, whether it was just downloaded or already on the Mac.
+    var onSaved: ((YouTubeVideo, URL) -> Void)?
+
+    /// The YouTube song on stage. It saves first.
+    var stage: YouTubeVideo? {
+        didSet { if stage != oldValue { startNext() } }
+    }
+
+    /// Up next, in play order. These save next.
+    var upNext: [YouTubeVideo] = [] {
+        didSet { if upNext != oldValue { startNext() } }
+    }
+
+    /// True while a YouTube video plays. Fewer songs save at once then, so the video doesn't stall.
+    @Published var streaming = false {
+        didSet { if streaming != oldValue { startNext() } }
+    }
+
+    /// How many songs save at once.
+    var limit: Int { streaming ? 1 : 2 }
 
     /// Videos go to Movies › Roomtone, one folder per video, so a video downloaded before opens right away.
-    static var folder: URL { URL.moviesDirectory.appending(path: "Roomtone", directoryHint: .isDirectory) }
+    static var folder: URL { folderOverride ?? URL.moviesDirectory.appending(path: "Roomtone", directoryHint: .isDirectory) }
+    /// Another folder for tests.
+    static var folderOverride: URL?
     static let outputTemplate = "%(id)s/%(title)s.%(ext)s"
     static let installCommand = "brew install yt-dlp ffmpeg"
     /// Apps opened from Finder get a bare PATH, so look where Homebrew and pipx put tools.
     private static let toolFolders = ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"]
 
-    private var process: Process?
+    /// One run of yt-dlp.
+    private final class Run {
+        let video: YouTubeVideo
+        let process: Process
+        let generation: Int
+        var file: URL?
+        var errors: [String] = []
+        /// The whole download's size, from yt-dlp's estimate before it starts.
+        var expectedBytes: Double?
+        /// How many files make up the video: usually two, the picture and the sound.
+        var parts = 1
+        var bytes: [String: (done: Double, total: Double)] = [:]
+
+        init(video: YouTubeVideo, process: Process, generation: Int) {
+            self.video = video
+            self.process = process
+            self.generation = generation
+        }
+
+        /// yt-dlp reports each file from 0 to 100% in turn, so this adds them up against the whole.
+        var fraction: Double {
+            let done = bytes.values.reduce(0) { $0 + $1.done }
+            if let expectedBytes, expectedBytes > 0 { return done / expectedBytes }
+            let each = bytes.values.reduce(0) { $0 + ($1.total > 0 ? $1.done / $1.total : 0) }
+            return each / Double(max(parts, bytes.count, 1))
+        }
+    }
+
+    private var runs: [String: Run] = [:]
     private var generation = 0
-    private var file: URL?
-    private var errors: [String] = []
-    private var whenReady: ((URL) -> Void)?
+    private var requestOrder: [String: Int] = [:]
+    private var requestCount = 0
 
-    var isBusy: Bool { process != nil }
-
-    /// The same download as a Terminal command. Files it saves open here like any other download.
+    /// The same download as a Terminal command. Files it saves show up in My songs like any other download.
     static func terminalCommand(for video: YouTubeVideo) -> String {
         "yt-dlp --no-playlist -t mp4 --write-subs --sub-langs 'all,-live_chat' --sub-format 'vtt/srt' -i "
             + "-P ~/Movies/Roomtone -o '\(outputTemplate)' '\(video.watchURL.absoluteString)'"
@@ -57,21 +125,98 @@ final class VideoDownloader: ObservableObject {
             .first { FileManager.default.isExecutableFile(atPath: $0.path(percentEncoded: false)) }
     }
 
-    /// Downloads the video as an MP4, then hands the file to `whenReady`.
-    func download(_ video: YouTubeVideo, whenReady: @escaping (URL) -> Void) {
-        guard process == nil else { return }
-        self.video = video
-        title = YouTubeTitles.shared.info(for: video)?.title
-        percent = nil
-        errors = []
-        file = nil
+    // MARK: The list
 
+    func download(for video: YouTubeVideo) -> Download? {
+        downloads.first { $0.video == video }
+    }
+
+    /// Saving now or waiting to. A failed song doesn't count.
+    func isSaving(_ video: YouTubeVideo) -> Bool {
+        download(for: video).map { !$0.isFailed } ?? false
+    }
+
+    /// Where a waiting song is in line: 1 starts next.
+    func place(of video: YouTubeVideo) -> Int? {
+        downloads.filter { $0.state == .waiting }.firstIndex { $0.video == video }.map { $0 + 1 }
+    }
+
+    /// Saves a song to My songs. A failed song tries again.
+    func save(_ video: YouTubeVideo) {
+        save([video])
+    }
+
+    /// Saves several songs. They all join the line first, then start in order.
+    func save(_ videos: [YouTubeVideo]) {
+        for video in videos { add(video) }
+        startNext()
+    }
+
+    private func add(_ video: YouTubeVideo) {
         if let existing = Self.existingFile(for: video) {
-            finish(existing, whenReady)
+            downloads.removeAll { $0.video == video }
+            onSaved?(video, existing)
+            return
+        }
+        if let index = downloads.firstIndex(where: { $0.video == video }) {
+            guard downloads[index].isFailed else { return }
+            downloads[index].state = .waiting
+            downloads[index].progress = 0
+        } else {
+            requestCount += 1
+            requestOrder[video.id] = requestCount
+            downloads.append(Download(video: video, title: YouTubeTitles.shared.info(for: video)?.title ?? "YouTube video"))
+        }
+    }
+
+    /// Stops saving a song, or takes a failed one off the list.
+    func cancel(_ video: YouTubeVideo) {
+        if let run = runs.removeValue(forKey: video.id) {
+            run.process.interrupt()
+        }
+        downloads.removeAll { $0.video == video }
+        startNext()
+    }
+
+    /// Lower saves sooner: the song on stage, then Up next in order, then the order you asked.
+    private func priority(_ video: YouTubeVideo) -> (Int, Int) {
+        if video == stage { return (0, 0) }
+        if let place = upNext.firstIndex(of: video) { return (1, place) }
+        return (2, requestOrder[video.id] ?? .max)
+    }
+
+    private func sortList() {
+        func group(_ item: Download) -> Int { item.isActive ? 0 : item.isFailed ? 2 : 1 }
+        downloads.sort { a, b in
+            let (ga, gb) = (group(a), group(b))
+            if ga != gb { return ga < gb }
+            return priority(a.video) < priority(b.video)
+        }
+    }
+
+    private func startNext() {
+        sortList()
+        while runs.count < limit, let next = downloads.first(where: { $0.state == .waiting }) {
+            start(next.video)
+            sortList()
+        }
+    }
+
+    private func update(_ video: YouTubeVideo, _ change: (inout Download) -> Void) {
+        guard let index = downloads.firstIndex(where: { $0.video == video }) else { return }
+        change(&downloads[index])
+    }
+
+    // MARK: Running yt-dlp
+
+    private func start(_ video: YouTubeVideo) {
+        if let existing = Self.existingFile(for: video) {
+            downloads.removeAll { $0.video == video }
+            onSaved?(video, existing)
             return
         }
         guard let ytdlp = Self.tool("yt-dlp"), Self.tool("ffmpeg") != nil else {
-            phase = .failed("Downloading uses yt-dlp and ffmpeg. Install them in Terminal with: \(Self.installCommand)")
+            update(video) { $0.state = .failed("Saving uses yt-dlp and ffmpeg. Install them in Terminal with: \(Self.installCommand)") }
             return
         }
 
@@ -84,14 +229,21 @@ final class VideoDownloader: ObservableObject {
             "-P", Self.folder.path(percentEncoded: false), "-o", Self.outputTemplate,
             "--newline", "--progress", "--color", "no_color",
             "--print", "video:ROOMTONE_TITLE %(title)s",
+            "--print", "video:ROOMTONE_FORMAT %(format_id)s",
+            "--print", "video:ROOMTONE_SIZE %(filesize,filesize_approx)s",
             "--print", "after_move:ROOMTONE_FILE %(filepath)s",
-            "--progress-template", "download:ROOMTONE_PROGRESS %(progress._percent_str)s",
+            "--progress-template",
+            "download:ROOMTONE_PROGRESS %(info.format_id)s %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
             "--", video.watchURL.absoluteString
         ]
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = (Self.toolFolders + [environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"])
             .joined(separator: ":")
+        // yt-dlp is a Python script. Without this it holds its progress back until the end when writing to a pipe.
+        environment["PYTHONUNBUFFERED"] = "1"
         process.environment = environment
+        // Downloads give way to playback and the mic.
+        process.qualityOfService = .utility
         let output = Pipe()
         let errorOutput = Pipe()
         process.standardOutput = output
@@ -101,14 +253,13 @@ final class VideoDownloader: ObservableObject {
         do {
             try process.run()
         } catch {
-            phase = .failed("yt-dlp could not start. Try the Terminal command instead.")
+            update(video) { $0.state = .failed("yt-dlp could not start. Try the Terminal command instead.") }
             return
         }
         generation &+= 1
         let current = generation
-        self.process = process
-        self.whenReady = whenReady
-        phase = .downloading
+        runs[video.id] = Run(video: video, process: process, generation: current)
+        update(video) { $0.state = .starting; $0.progress = 0 }
 
         Task.detached { [weak self] in
             await withTaskGroup(of: Void.self) { group in
@@ -128,149 +279,52 @@ final class VideoDownloader: ObservableObject {
         }
     }
 
-    func cancel() {
-        generation &+= 1
-        process?.interrupt()
-        process = nil
-        whenReady = nil
-        percent = nil
-        phase = .idle
-    }
-
-    /// Hides the status line once the result has been seen or used.
-    func clear() {
-        guard process == nil else { return }
-        phase = .idle
+    private func run(_ generation: Int) -> Run? {
+        runs.values.first { $0.generation == generation }
     }
 
     private func read(_ line: String, generation: Int) {
-        guard generation == self.generation else { return }
+        guard let run = run(generation) else { return }
         if line.hasPrefix("ROOMTONE_PROGRESS ") {
-            let number = line.dropFirst(18).trimmingCharacters(in: .whitespaces).dropLast()
-            if let value = Double(number) { percent = min(Int(value), 100) }
+            let fields = line.dropFirst(18).split(separator: " ").map(String.init)
+            guard fields.count >= 4, let done = Double(fields[1]) else { return }
+            let total = Double(fields[2]) ?? Double(fields[3]) ?? 0
+            run.bytes[fields[0]] = (done, max(total, done))
+            let fraction = min(run.fraction, 1)
+            update(run.video) { item in
+                item.progress = max(item.progress, min(fraction, 0.99))
+                if fraction >= 0.995, done >= total {
+                    item.state = .finishing
+                } else if item.state == .starting {
+                    item.state = .saving
+                }
+            }
         } else if line.hasPrefix("ROOMTONE_TITLE ") {
-            title = String(line.dropFirst(15))
+            let title = String(line.dropFirst(15))
+            update(run.video) { $0.title = title }
+        } else if line.hasPrefix("ROOMTONE_FORMAT ") {
+            run.parts = line.dropFirst(16).split(separator: "+").count
+        } else if line.hasPrefix("ROOMTONE_SIZE ") {
+            run.expectedBytes = Double(line.dropFirst(14).trimmingCharacters(in: .whitespaces))
         } else if line.hasPrefix("ROOMTONE_FILE ") {
-            file = URL(filePath: String(line.dropFirst(14)))
+            run.file = URL(filePath: String(line.dropFirst(14)))
         } else if line.hasPrefix("ERROR: ") {
-            errors.append(String(line.dropFirst(7)))
+            run.errors.append(String(line.dropFirst(7)))
         }
     }
 
     private func exited(status: Int32, generation: Int) {
-        guard generation == self.generation else { return }
-        let handler = whenReady
-        process = nil
-        whenReady = nil
-        percent = nil
-        if let file, FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
-            finish(file, handler)
+        guard let run = run(generation) else { return }
+        runs[run.video.id] = nil
+        if let file = run.file, FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
+            downloads.removeAll { $0.video == run.video }
+            requestOrder[run.video.id] = nil
+            onSaved?(run.video, file)
         } else {
-            let reason = errors.last.map { " " + $0 } ?? ""
-            phase = .failed("The download didn’t finish." + reason)
+            let reason = run.errors.last.map { " " + $0 } ?? ""
+            update(run.video) { $0.state = .failed("The download didn’t finish." + reason) }
         }
-    }
-
-    private func finish(_ file: URL, _ handler: ((URL) -> Void)?) {
-        title = file.deletingPathExtension().lastPathComponent
-        phase = .ready(file)
-        handler?(file)
-    }
-}
-
-/// One line that follows a download: progress, the finished file, or what went wrong.
-struct DownloadStatus: View {
-    @ObservedObject var downloader: VideoDownloader
-    let open: (URL) -> Void
-
-    var body: some View {
-        if downloader.phase != .idle {
-            line.font(.system(size: 12))
-        }
-    }
-
-    private var line: some View {
-        HStack(spacing: 10) {
-            switch downloader.phase {
-            case .idle:
-                EmptyView()
-            case .downloading:
-                ProgressView().controlSize(.small)
-                Text("Downloading \(downloader.title ?? "video")" + (downloader.percent.map { " · \($0)%" } ?? "…"))
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Button("Cancel") { downloader.cancel() }.buttonStyle(RoomButton())
-            case .ready(let file):
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.green)
-                Text("Downloaded \(downloader.title ?? "video").")
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Button("Play in Local audio") { open(file) }.buttonStyle(RoomButton(filled: true))
-                dismiss
-            case .failed(let message):
-                Text(message)
-                    .foregroundStyle(Palette.accent)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if let video = downloader.video {
-                    let download = VideoDownloader.terminalCommand(for: video)
-                    CopyCommandButton(command: message.contains(VideoDownloader.installCommand)
-                                      ? VideoDownloader.installCommand + " && " + download
-                                      : download)
-                }
-                dismiss
-            }
-        }
-    }
-
-    private var dismiss: some View {
-        Button {
-            downloader.clear()
-        } label: {
-            Image(systemName: "xmark")
-        }
-        .buttonStyle(RoomButton())
-        .accessibilityLabel("Dismiss")
-    }
-}
-
-/// Paste a YouTube link to save the video to this Mac.
-struct YouTubeDownloadForm: View {
-    @ObservedObject var downloader: VideoDownloader
-    let start: (YouTubeVideo) -> Void
-    @State private var link = ""
-
-    var body: some View {
-        let video = YouTubeVideo(link: link)
-        VStack(alignment: .leading, spacing: 11) {
-            Text("Download from YouTube").font(.system(size: 15, weight: .semibold))
-            Text("Roomtone saves the video as an MP4 in Movies › Roomtone with yt-dlp, along with any subtitles the uploader added, then opens it here so you can change its key, remove the vocals or show the lyrics.")
-                .font(.system(size: 12))
-                .foregroundStyle(Palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Paste a YouTube link", text: $link)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { if let video, !downloader.isBusy { start(video) } }
-            HStack {
-                if let video {
-                    CopyCommandButton(command: VideoDownloader.terminalCommand(for: video))
-                }
-                Spacer()
-                Button {
-                    if let video { start(video) }
-                } label: {
-                    Label("Download", systemImage: "arrow.down.circle")
-                }
-                .buttonStyle(RoomButton(filled: true))
-                .disabled(video == nil || downloader.isBusy)
-            }
-        }
-        .padding(16)
-        .frame(width: 420)
-        .background(Palette.canvas)
-        .foregroundStyle(Palette.ink)
+        startNext()
     }
 }
 

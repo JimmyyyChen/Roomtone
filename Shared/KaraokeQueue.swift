@@ -98,11 +98,39 @@ struct KaraokeTrack: Equatable, Identifiable {
         }
     }
 
-    /// The words sent to YouTube's search: adds "伴奏 KTV" unless the query already asks for a karaoke version.
-    static func backingQuery(_ query: String) -> String {
+    /// Words that name a kind of video, so search sends the query as it is.
+    private static let videoKinds = karaokeTerms + ["mv", "official", "官方", "live", "現場", "现场", "cover", "翻唱", "lyrics", "歌詞", "歌词"]
+
+    /// The words sent to YouTube's search. Roomtone plays the official music video and removes the singer itself,
+    /// so it adds "MV" unless the query already names a kind of video, such as 伴奏 or live.
+    static func searchQuery(_ query: String) -> String {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let folded = normalized(text)
-        return karaokeTerms.contains { folded.contains($0) } ? text : text + " 伴奏 KTV"
+        return videoKinds.contains { folded.contains($0) } ? text : text + " MV"
+    }
+
+    /// A search for a backing track of a song, from its video title: "晴天 周杰倫 MV" becomes "晴天 周杰倫 伴奏".
+    static func backingQuery(forTitle title: String) -> String {
+        var text = title
+        text = text.replacingOccurrences(
+            of: #"\b(official\s+(music\s+)?video|official\s+mv|official\s+audio|music\s+video|lyrics?\s+video|m/?v|hd|4k|lyrics?)\b"#,
+            with: " ", options: [.regularExpression, .caseInsensitive])
+        for word in ["官方完整版", "官方高畫質", "官方高画质", "官方版", "官方", "完整版", "高畫質", "高画质", "動態歌詞", "动态歌词", "歌詞版", "歌词版"] {
+            text = text.replacingOccurrences(of: word, with: " ")
+        }
+        text = text.replacingOccurrences(of: #"[【】\[\]()（）「」『』《》〈〉|｜\-–—_/:："'“”‘’]"#, with: " ", options: .regularExpression)
+        let name = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return (name.isEmpty ? title : name) + " 伴奏"
+    }
+
+    /// Whether a video is already a backing track, so Roomtone plays it as it is instead of removing the singer:
+    /// one of the built-in backing tracks, or a title that says so. "KTV" alone doesn't count, since many KTV videos keep the singer.
+    static func isBackingTrack(_ video: YouTubeVideo?, title: String) -> Bool {
+        if let video, catalog.contains(where: { $0.video == video }) { return true }
+        let folded = normalized(title)
+        return ["instrumental", "karaoke", "伴奏", "無人聲", "无人声", "off vocal", "inst"].contains { term in
+            term == "inst" ? folded.split(separator: " ").contains("inst") : folded.contains(term)
+        }
     }
 
     static func searchURL(_ query: String) -> URL? {
@@ -112,7 +140,7 @@ struct KaraokeTrack: Equatable, Identifiable {
         url.scheme = "https"
         url.host = "www.youtube.com"
         url.path = "/results"
-        url.queryItems = [URLQueryItem(name: "search_query", value: text + " 伴奏 無人聲")]
+        url.queryItems = [URLQueryItem(name: "search_query", value: searchQuery(text))]
         return url.url
     }
 
@@ -155,6 +183,14 @@ struct KaraokeQueue: Equatable {
 
     mutating func remove(_ id: Entry.ID) {
         upcoming.removeAll { $0.id == id }
+    }
+
+    /// Puts a different video in a waiting song's place, such as a backing track found for it.
+    @discardableResult
+    mutating func replace(_ id: Entry.ID, with track: KaraokeTrack) -> Bool {
+        guard let index = upcoming.firstIndex(where: { $0.id == id }) else { return false }
+        upcoming[index] = Entry(track: track)
+        return true
     }
 
     mutating func load(_ track: KaraokeTrack) {

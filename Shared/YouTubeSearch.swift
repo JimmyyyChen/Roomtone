@@ -82,7 +82,7 @@ final class YouTubeSearch: ObservableObject {
             URLQueryItem(name: "type", value: "video"),
             URLQueryItem(name: "videoEmbeddable", value: "true"),
             URLQueryItem(name: "maxResults", value: "12"),
-            URLQueryItem(name: "q", value: KaraokeTrack.backingQuery(query)),
+            URLQueryItem(name: "q", value: KaraokeTrack.searchQuery(query)),
             URLQueryItem(name: "fields", value: "items(id/videoId,snippet(title,channelTitle,thumbnails/medium/url))"),
             URLQueryItem(name: "key", value: key)
         ]
