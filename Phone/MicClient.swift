@@ -1,0 +1,303 @@
+import AVFAudio
+import Foundation
+import Network
+import SwiftUI
+
+@MainActor
+final class MicClient: ObservableObject {
+    enum State: Equatable {
+        case idle, searching, connecting, ready, live, issue(String)
+    }
+
+    @Published private(set) var state = State.idle
+    @Published private(set) var meter: Double = 0
+    @Published private(set) var permissionPending = false
+    @Published private(set) var mixer: MixerLevels?
+    @Published private(set) var songs: KaraokeQueue?
+    @Published private(set) var songEditPending = false
+    private var ticket: RoomTicket?
+    private var browser: NWBrowser?
+    private var connection: NWConnection?
+    private var heartbeat: Timer?
+    private var timeout: DispatchWorkItem?
+    private var microphone: MicCapture?
+    private var packetTimer: DispatchSourceTimer?
+    private var attempt = UUID()
+    private var session: UInt64 = 0
+    private var sequence = VoiceSequence()
+    private var lastWelcome = 0.0
+    private var remoteMixer = RemoteMixer()
+    private var songReceiver = SongQueueReceiver()
+    private var songEdit: UInt32 = 0
+    private var pendingSong: Data?
+    private var interruption: NSObjectProtocol?
+
+    init() {
+        interruption = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            if notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                Task { @MainActor in self?.mute() }
+            }
+        }
+    }
+
+    deinit {
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        heartbeat?.invalidate()
+        packetTimer?.cancel()
+        timeout?.cancel()
+        browser?.cancel()
+        connection?.cancel()
+    }
+
+    func join(_ code: String) {
+        reset()
+        guard let ticket = RoomTicket(code: code) else {
+            state = .issue("That pairing code is invalid. Scan the QR code on the Mac.")
+            return
+        }
+        self.ticket = ticket
+        state = .searching
+        let parameters = NWParameters.udp
+        parameters.includePeerToPeer = false
+        let browser = NWBrowser(for: .bonjour(type: RoomTicket.serviceType, domain: nil), using: parameters)
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            DispatchQueue.main.async {
+                guard let self, let browser, self.browser === browser,
+                      let endpoint = results.map({ $0.endpoint }).first(where: { endpoint in
+                    if case .service(let name, _, _, _) = endpoint { return name == ticket.serviceName }
+                    return false
+                }) else { return }
+                browser.cancel()
+                self.browser = nil
+                self.connect(endpoint, ticket: ticket)
+            }
+        }
+        browser.stateUpdateHandler = { [weak self, weak browser] browserState in
+            DispatchQueue.main.async {
+                guard let self, let browser, self.browser === browser else { return }
+                if case .failed(let error) = browserState { self.fail(error.localizedDescription) }
+                // kDNSServiceErr_PolicyDenied. Bonjour reports this when Local Network access is off.
+                if case .waiting(.dns(-65570)) = browserState {
+                    self.fail("Allow Local Network access in Settings, then try again.")
+                }
+            }
+        }
+        self.browser = browser
+        browser.start(queue: .main)
+        let attempt = self.attempt
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.attempt == attempt else { return }
+            self.fail("Mac room unavailable. Open Roomtone on the Mac and check that both devices use the same Wi‑Fi.")
+        }
+        self.timeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: timeout)
+    }
+
+    func editSongs(_ command: SongCommand) {
+        guard songs != nil, !songEditPending, let payload = try? JSONEncoder().encode(command) else { return }
+        songEdit &+= 1
+        pendingSong = payload
+        songEditPending = true
+        sendPendingSong()
+    }
+
+    func toggleMic() {
+        if state == .live {
+            mute()
+            return
+        }
+        guard state == .ready, !permissionPending else { return }
+        permissionPending = true
+        let attempt = self.attempt
+        Task { @MainActor in
+            let granted = await AVAudioApplication.requestRecordPermission()
+            guard self.attempt == attempt else { return }
+            permissionPending = false
+            guard state == .ready else { return }
+            guard granted else {
+                fail("Allow microphone access in Settings, then join the room again.")
+                return
+            }
+            do {
+                try startCapture()
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    func mute() {
+        let wasLive = state == .live
+        packetTimer?.cancel()
+        packetTimer = nil
+        microphone?.stop()
+        microphone = nil
+        meter = 0
+        if wasLive { state = .ready }
+    }
+
+    func leave() {
+        if let connection, let ticket,
+           let data = RoomPacket(.leave, session: session).seal(with: ticket.key) {
+            connection.send(content: data, completion: .contentProcessed { _ in connection.cancel() })
+            reset(cancelConnection: false)
+        } else {
+            reset()
+        }
+        state = .idle
+    }
+
+    func setMixerLevel(_ control: MixerControl, _ level: Double) {
+        guard state == .ready || state == .live, remoteMixer.edit(control, level: level) else { return }
+        mixer = remoteMixer.levels
+        sendPendingMixerEdit()
+    }
+
+    private func connect(_ endpoint: NWEndpoint, ticket: RoomTicket) {
+        state = .connecting
+        let connection = NWConnection(to: endpoint, using: .udp)
+        self.connection = connection
+        session = UInt64.random(in: 1...UInt64.max)
+        sequence = VoiceSequence()
+        lastWelcome = ProcessInfo.processInfo.systemUptime
+        connection.stateUpdateHandler = { [weak self, weak connection] connectionState in
+            DispatchQueue.main.async {
+                guard let self, let connection, self.connection === connection else { return }
+                switch connectionState {
+                case .ready:
+                    self.receive(connection, ticket: ticket)
+                    self.sendHeartbeat()
+                    self.heartbeat = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                        Task { @MainActor in self?.sendHeartbeat() }
+                    }
+                case .failed(let error):
+                    self.fail(error.localizedDescription)
+                default: break
+                }
+            }
+        }
+        connection.start(queue: .main)
+    }
+
+    private func receive(_ connection: NWConnection, ticket: RoomTicket) {
+        connection.receiveMessage { [weak self, weak connection] bytes, _, _, error in
+            DispatchQueue.main.async {
+                guard let self, let connection, self.connection === connection else { return }
+                if let error {
+                    self.fail(error.localizedDescription)
+                    return
+                }
+                if let bytes, let packet = RoomPacket.open(bytes, with: ticket.key), packet.session == self.session {
+                    switch packet.kind {
+                    case .welcome:
+                        self.lastWelcome = ProcessInfo.processInfo.systemUptime
+                        self.timeout?.cancel()
+                        self.timeout = nil
+                        if self.state == .connecting { self.state = .ready }
+                    case .busy:
+                        self.fail("Another iPhone has the mic. Disconnect it from the Mac and try again.")
+                        return
+                    case .mixerSnapshot:
+                        if let snapshot = packet.snapshot {
+                            self.remoteMixer.receive(snapshot, revision: packet.sequence)
+                            if self.mixer != self.remoteMixer.levels { self.mixer = self.remoteMixer.levels }
+                        }
+                    case .songQueuePage:
+                        if let payload = packet.songPayload,
+                           let page = try? JSONDecoder().decode(SongQueuePage.self, from: payload),
+                           let queue = self.songReceiver.receive(page, revision: packet.sequence) {
+                            if self.songs != queue { self.songs = queue }
+                            if self.pendingSong != nil, page.acknowledgedEdit == self.songEdit {
+                                self.pendingSong = nil
+                                self.songEditPending = false
+                            }
+                        }
+                    default: break
+                    }
+                }
+                self.receive(connection, ticket: ticket)
+            }
+        }
+    }
+
+    private func sendHeartbeat() {
+        guard let ticket, let connection else { return }
+        if state != .connecting, ProcessInfo.processInfo.systemUptime - lastWelcome > 3 {
+            fail("The Mac lost its connection. Scan the room code to reconnect.")
+            return
+        }
+        if let data = RoomPacket(state == .connecting ? .hello : .heartbeat, session: session).seal(with: ticket.key) {
+            connection.send(content: data, completion: .idempotent)
+        }
+        sendPendingMixerEdit()
+        sendPendingSong()
+    }
+
+    private func sendPendingMixerEdit() {
+        guard let patch = remoteMixer.pending, let ticket, let connection else { return }
+        let packet = RoomPacket(patch: patch, session: session, sequence: remoteMixer.editSequence)
+        if let data = packet.seal(with: ticket.key) {
+            connection.send(content: data, completion: .idempotent)
+        }
+    }
+
+    private func sendPendingSong() {
+        guard let pendingSong, let ticket, let connection,
+              let bytes = RoomPacket(.songCommand, session: session, sequence: songEdit,
+                                     songPayload: pendingSong).seal(with: ticket.key) else { return }
+        connection.send(content: bytes, completion: .idempotent)
+    }
+
+    private func startCapture() throws {
+        guard let ticket, let connection else { return }
+        let capture = try MicCapture()
+        microphone = capture
+        let ring = capture.ring
+        let inputCount = capture.framesPerPacket
+        let session = session
+        let attempt = attempt
+        let sender = VoiceSender(connection: connection, key: ticket.key, session: session, inputCount: inputCount, sequence: sequence)
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "roomtone.mic.send", qos: .userInteractive))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            if let level = sender.drain(ring) {
+                Task { @MainActor in
+                    guard let self, self.attempt == attempt, self.microphone?.ring === ring else { return }
+                    self.meter = level
+                }
+            }
+        }
+        packetTimer = timer
+        state = .live
+        timer.resume()
+    }
+
+    private func fail(_ message: String) {
+        reset()
+        state = .issue(message)
+    }
+
+    private func reset(cancelConnection: Bool = true) {
+        mute()
+        attempt = UUID()
+        permissionPending = false
+        timeout?.cancel()
+        timeout = nil
+        heartbeat?.invalidate()
+        heartbeat = nil
+        browser?.cancel()
+        browser = nil
+        if cancelConnection { connection?.cancel() }
+        connection = nil
+        ticket = nil
+        remoteMixer = RemoteMixer()
+        mixer = nil
+        songReceiver = SongQueueReceiver()
+        songEdit = 0
+        pendingSong = nil
+        songEditPending = false
+        songs = nil
+    }
+}

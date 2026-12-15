@@ -1,0 +1,441 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		EAAF68E0700045CABA702A03 /* KaraokeQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */; };
+		5E1D7A21C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */; };
+		5E1D7A22C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */; };
+		5E1D7A24C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */; };
+		5E1D7A25C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */; };
+		53A7A1887FF946E9AFF1D6E9 /* KaraokeQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */; };
+		19411D529C532CFDD8FE8625 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3A82020241D16EFFFFB5A2 /* Palette.swift */; };
+		22E83239A409B3A8E535DC8B /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3A82020241D16EFFFFB5A2 /* Palette.swift */; };
+		2B45C2FDA829CFE74FFB45AF /* RoomWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */; };
+		39ACAD3E9D0D1624087DA7A0 /* HostAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0F301AB459D23B3FE24AC6D /* HostAudio.swift */; };
+		56E2CF4F01419A617CBD38E6 /* VocalNoiseReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */; };
+		5C7DA12675863AB340D91E9A /* RoomMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */; };
+		63B61C0041E89897FE61FA72 /* RoomMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */; };
+		5AF789519438B7339784A215 /* MicCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */; };
+		5F3F5169408BC7E03E3FF251 /* RoomtoneMicApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */; };
+		687F2AF4D6B8C51B22600853 /* VoiceSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AD94874EBD00DB14C19C597 /* VoiceSender.swift */; };
+		929CD3A9AFCCC7947C1B2D3B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1582DF51B8F4F827E9648359 /* Assets.xcassets */; };
+		5E1D7A31C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 5E1D7A30C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 */; };
+		5E1D7A33C4B94F0E9A3B7C11 /* 海豚刑警 - 安平之光.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 5E1D7A32C4B94F0E9A3B7C11 /* 海豚刑警 - 安平之光.mp4 */; };
+		AA36A3D38293AE14829AE205 /* RoomWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */; };
+		CCC0BB67EB486472DEACD892 /* RoomHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD6A927EB4632128D9E783E /* RoomHost.swift */; };
+		D758A4B83A637D3B02B43352 /* RoomtoneHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E2FEA26AC6F08065CEF61EE /* RoomtoneHostApp.swift */; };
+		D838CB1EF8D0396408E07CC1 /* MicClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA7471F48C14DCEF684BD48A /* MicClient.swift */; };
+		DBE0F3EBB437450BF7F31D2C /* AudioRing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */; };
+		E4E445CAA76748C6C17D8FC4 /* LocalTrackDeck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D0F65B4751A731E9F01FC7 /* LocalTrackDeck.swift */; };
+		7B3E9D11A2C44F0E8D5A6B01 /* VideoDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */; };
+		7B3E9D13A2C44F0E8D5A6B01 /* LocalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3E9D12A2C44F0E8D5A6B01 /* LocalVideoView.swift */; };
+		7B3E9D15A2C44F0E8D5A6B01 /* LocalLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3E9D14A2C44F0E8D5A6B01 /* LocalLyrics.swift */; };
+		E5039D9DE4697A12797B553B /* AudioRing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */; };
+		ED4939CC0D00CB9D0A7272DF /* YouTubePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9BF7F88A067F556978A5407 /* YouTubePlayer.swift */; };
+		F4479C7FB6829E61A8FDBFAB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 02A9B0A824220AC1AF43F77D /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KaraokeQueue.swift; sourceTree = "<group>"; };
+		5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeSearch.swift; sourceTree = "<group>"; };
+		5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeAPIKey.swift; sourceTree = "<group>"; };
+		02A9B0A824220AC1AF43F77D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		1582DF51B8F4F827E9648359 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5E1D7A30C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 */ = {isa = PBXFileReference; path = "Resources/我是機車少女 - Last Summer (月亮惹的禍).mp4"; sourceTree = "<group>"; };
+		5E1D7A32C4B94F0E9A3B7C11 /* 海豚刑警 - 安平之光.mp4 */ = {isa = PBXFileReference; path = "Resources/海豚刑警 - 安平之光.mp4"; sourceTree = "<group>"; };
+		15D0F65B4751A731E9F01FC7 /* LocalTrackDeck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTrackDeck.swift; sourceTree = "<group>"; };
+		7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDownloader.swift; sourceTree = "<group>"; };
+		7B3E9D12A2C44F0E8D5A6B01 /* LocalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVideoView.swift; sourceTree = "<group>"; };
+		7B3E9D14A2C44F0E8D5A6B01 /* LocalLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalLyrics.swift; sourceTree = "<group>"; };
+		3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRing.swift; sourceTree = "<group>"; };
+		5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomtoneMicApp.swift; sourceTree = "<group>"; };
+		6E2FEA26AC6F08065CEF61EE /* RoomtoneHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomtoneHostApp.swift; sourceTree = "<group>"; };
+		71973B3EA54AEACF268807C2 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		8AD94874EBD00DB14C19C597 /* VoiceSender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSender.swift; sourceTree = "<group>"; };
+		9FD6A927EB4632128D9E783E /* RoomHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomHost.swift; sourceTree = "<group>"; };
+		A206012249952A20031CBDCC /* Roomtone Mic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Roomtone Mic.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A98B10F87DD9FBF9EE3E3963 /* Roomtone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Roomtone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD381EB548E55C1BE9BDB630 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CC3A82020241D16EFFFFB5A2 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Palette.swift; sourceTree = "<group>"; };
+		CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomWire.swift; sourceTree = "<group>"; };
+		49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomMixer.swift; sourceTree = "<group>"; };
+		DA7471F48C14DCEF684BD48A /* MicClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicClient.swift; sourceTree = "<group>"; };
+		E0F301AB459D23B3FE24AC6D /* HostAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAudio.swift; sourceTree = "<group>"; };
+		7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalNoiseReducer.swift; sourceTree = "<group>"; };
+		F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicCapture.swift; sourceTree = "<group>"; };
+		F9BF7F88A067F556978A5407 /* YouTubePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubePlayer.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		78B86ACA236266869D895C21 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8CBB2911D0C0688A8597F158 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		19F479106CE8C3BA8C106518 = {
+			isa = PBXGroup;
+			children = (
+				4B50FFC5D59B3D3197B810D2 /* Shared */,
+				DA969DCAA933C85E77B656A5 /* Host */,
+				FF924FD1FB2E02320A650191 /* Phone */,
+				CB00D889DA9E2BC4A36341DA /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		4B50FFC5D59B3D3197B810D2 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */,
+				3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */,
+				CC3A82020241D16EFFFFB5A2 /* Palette.swift */,
+				CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */,
+				5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */,
+				5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */,
+				49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		CB00D889DA9E2BC4A36341DA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A98B10F87DD9FBF9EE3E3963 /* Roomtone.app */,
+				A206012249952A20031CBDCC /* Roomtone Mic.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		DA969DCAA933C85E77B656A5 /* Host */ = {
+			isa = PBXGroup;
+			children = (
+				15D0F65B4751A731E9F01FC7 /* LocalTrackDeck.swift */,
+				7B3E9D14A2C44F0E8D5A6B01 /* LocalLyrics.swift */,
+				7B3E9D12A2C44F0E8D5A6B01 /* LocalVideoView.swift */,
+				7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */,
+				E0F301AB459D23B3FE24AC6D /* HostAudio.swift */,
+				7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */,
+				9FD6A927EB4632128D9E783E /* RoomHost.swift */,
+				6E2FEA26AC6F08065CEF61EE /* RoomtoneHostApp.swift */,
+				F9BF7F88A067F556978A5407 /* YouTubePlayer.swift */,
+				1582DF51B8F4F827E9648359 /* Assets.xcassets */,
+				5E1D7A30C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 */,
+				5E1D7A32C4B94F0E9A3B7C11 /* 海豚刑警 - 安平之光.mp4 */,
+				71973B3EA54AEACF268807C2 /* Info.plist */,
+			);
+			path = Host;
+			sourceTree = "<group>";
+		};
+		FF924FD1FB2E02320A650191 /* Phone */ = {
+			isa = PBXGroup;
+			children = (
+				F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */,
+				DA7471F48C14DCEF684BD48A /* MicClient.swift */,
+				5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */,
+				8AD94874EBD00DB14C19C597 /* VoiceSender.swift */,
+				02A9B0A824220AC1AF43F77D /* Assets.xcassets */,
+				AD381EB548E55C1BE9BDB630 /* Info.plist */,
+			);
+			path = Phone;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4CB0C1A3ACFE80902F56F509 /* Roomtone Mic */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1EC41392C268F8B5D7259647 /* Build configuration list for PBXNativeTarget "Roomtone Mic" */;
+			buildPhases = (
+				6A665A22B23EC0C270EEAA7D /* Sources */,
+				8CBB2911D0C0688A8597F158 /* Frameworks */,
+				197AEA60DBDC9302DA09F69D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "Roomtone Mic";
+			productName = "Roomtone Mic";
+			productReference = A206012249952A20031CBDCC /* Roomtone Mic.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C1850516C8D8086E80FD2481 /* Roomtone Host */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 90DF4E67C9C64D878F6BA119 /* Build configuration list for PBXNativeTarget "Roomtone Host" */;
+			buildPhases = (
+				A538331F13CDD699628863EA /* Sources */,
+				78B86ACA236266869D895C21 /* Frameworks */,
+				C3FEC0DFA7297F82BE979EDA /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "Roomtone Host";
+			productName = Roomtone;
+			productReference = A98B10F87DD9FBF9EE3E3963 /* Roomtone.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		244210E48437B6556980A702 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = B4E10CAA9C5E22150B71559C /* Build configuration list for PBXProject "Roomtone" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 19F479106CE8C3BA8C106518;
+			productRefGroup = CB00D889DA9E2BC4A36341DA /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C1850516C8D8086E80FD2481 /* Roomtone Host */,
+				4CB0C1A3ACFE80902F56F509 /* Roomtone Mic */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		197AEA60DBDC9302DA09F69D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F4479C7FB6829E61A8FDBFAB /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C3FEC0DFA7297F82BE979EDA /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				929CD3A9AFCCC7947C1B2D3B /* Assets.xcassets in Resources */,
+				5E1D7A31C4B94F0E9A3B7C11 /* 我是機車少女 - Last Summer (月亮惹的禍).mp4 in Resources */,
+				5E1D7A33C4B94F0E9A3B7C11 /* 海豚刑警 - 安平之光.mp4 in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		6A665A22B23EC0C270EEAA7D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E5039D9DE4697A12797B553B /* AudioRing.swift in Sources */,
+				22E83239A409B3A8E535DC8B /* Palette.swift in Sources */,
+				EAAF68E0700045CABA702A03 /* KaraokeQueue.swift in Sources */,
+				2B45C2FDA829CFE74FFB45AF /* RoomWire.swift in Sources */,
+				5E1D7A21C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */,
+				5E1D7A24C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */,
+				63B61C0041E89897FE61FA72 /* RoomMixer.swift in Sources */,
+				5AF789519438B7339784A215 /* MicCapture.swift in Sources */,
+				D838CB1EF8D0396408E07CC1 /* MicClient.swift in Sources */,
+				5F3F5169408BC7E03E3FF251 /* RoomtoneMicApp.swift in Sources */,
+				687F2AF4D6B8C51B22600853 /* VoiceSender.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A538331F13CDD699628863EA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DBE0F3EBB437450BF7F31D2C /* AudioRing.swift in Sources */,
+				19411D529C532CFDD8FE8625 /* Palette.swift in Sources */,
+				AA36A3D38293AE14829AE205 /* RoomWire.swift in Sources */,
+				5E1D7A22C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */,
+				5E1D7A25C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */,
+				5C7DA12675863AB340D91E9A /* RoomMixer.swift in Sources */,
+				E4E445CAA76748C6C17D8FC4 /* LocalTrackDeck.swift in Sources */,
+				7B3E9D15A2C44F0E8D5A6B01 /* LocalLyrics.swift in Sources */,
+				7B3E9D13A2C44F0E8D5A6B01 /* LocalVideoView.swift in Sources */,
+				7B3E9D11A2C44F0E8D5A6B01 /* VideoDownloader.swift in Sources */,
+				39ACAD3E9D0D1624087DA7A0 /* HostAudio.swift in Sources */,
+				56E2CF4F01419A617CBD38E6 /* VocalNoiseReducer.swift in Sources */,
+				CCC0BB67EB486472DEACD892 /* RoomHost.swift in Sources */,
+				D758A4B83A637D3B02B43352 /* RoomtoneHostApp.swift in Sources */,
+				53A7A1887FF946E9AFF1D6E9 /* KaraokeQueue.swift in Sources */,
+				ED4939CC0D00CB9D0A7272DF /* YouTubePlayer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		2879CB63FFAEEE98C564D678 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+			};
+			name = Debug;
+		};
+		480D534B1B68C1731A13B75F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = T2MP6TVB7D;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Phone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.roomtone.karaoke.mic;
+				PRODUCT_NAME = "Roomtone Mic";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		717573424E37121F99A101E2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = T2MP6TVB7D;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Phone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.roomtone.karaoke.mic;
+				PRODUCT_NAME = "Roomtone Mic";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		757768D89EC2B61F1BC80BF7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Host/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.roomtone.karaoke.host;
+				PRODUCT_NAME = Roomtone;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C7225F332559D970D3889403 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Host/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.roomtone.karaoke.host;
+				PRODUCT_NAME = Roomtone;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		EEF16E1474C695D4AD7A2FEF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1EC41392C268F8B5D7259647 /* Build configuration list for PBXNativeTarget "Roomtone Mic" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				717573424E37121F99A101E2 /* Debug */,
+				480D534B1B68C1731A13B75F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		90DF4E67C9C64D878F6BA119 /* Build configuration list for PBXNativeTarget "Roomtone Host" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				757768D89EC2B61F1BC80BF7 /* Debug */,
+				C7225F332559D970D3889403 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B4E10CAA9C5E22150B71559C /* Build configuration list for PBXProject "Roomtone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2879CB63FFAEEE98C564D678 /* Debug */,
+				EEF16E1474C695D4AD7A2FEF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 244210E48437B6556980A702 /* Project object */;
+}

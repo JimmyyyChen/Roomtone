@@ -1,0 +1,20 @@
+# Build output
+Roomtone.app/
+build/
+DerivedData/
+*.zip
+
+# Xcode / macOS per-user files
+xcuserdata/
+.DS_Store
+
+# Python
+__pycache__/
+.venv/
+
+# Large media (kept on disk, not versioned)
+Host/Resources/*.mp4
+Host/Resources/*.m4a
+
+# Secrets: YouTube API key stays on disk only
+Shared/YouTubeAPIKey.swift

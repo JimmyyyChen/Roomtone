@@ -1,0 +1,354 @@
+import AVFoundation
+import Foundation
+import Synchronization
+
+// The live voice path. The direct voice always reaches the room at full level; echo and
+// reverb are separate returns mixed in beside it, so adding effects never thins the voice.
+//
+//   mic → cleanup → compressor → limiter → stereo double → EQ ─┬─────────────→ voice bus → out
+//                                                              ├→ echo   → return ↗
+//                                                              └→ reverb → return ↗
+final class HostAudio {
+    static let micGain: Float = 4
+
+    let ring = AudioRing()
+    private let engine = AVAudioEngine()
+    private let vocalNoise = VocalNoiseReducer()
+    private let widener = VocalWidener()
+    private let vocalEQ = AVAudioUnitEQ(numberOfBands: 4)
+    private let echo = AVAudioUnitDelay()
+    private let reverb = AVAudioUnitReverb()
+    private let echoReturn = AVAudioMixerNode()
+    private let reverbReturn = AVAudioMixerNode()
+    private let voiceBus = AVAudioMixerNode()
+    private let source: AVAudioSourceNode
+    private var preset = VoicePreset.ktv
+    private var echoLevel = MixerControl.echo.defaultLevel
+    private var reverbLevel = MixerControl.reverb.defaultLevel
+
+    init() {
+        let ring = self.ring
+        let vocalNoise = self.vocalNoise
+        let widener = self.widener
+        let format = AVAudioFormat(standardFormatWithSampleRate: RoomPacket.sampleRate, channels: 2)!
+        var compressor = VocalCompressor()
+        var primed = false
+        var wasReceiving = false
+        source = AVAudioSourceNode(format: format) { isSilence, _, frameCount, audio in
+            let buffers = UnsafeMutableAudioBufferListPointer(audio)
+            guard let output = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return 0 }
+            let frames = Int(frameCount)
+            let receiving = ring.enabled.load(ordering: .acquiring)
+            if !receiving {
+                ring.discard(ring.available)
+                primed = false
+                if wasReceiving {
+                    vocalNoise.reset()
+                    compressor.reset()
+                }
+            } else if ring.available >= RoomPacket.samplesPerPacket * 2 {
+                primed = true
+            }
+            wasReceiving = receiving
+            if ring.available > RoomPacket.samplesPerPacket * 6 {
+                ring.discard(ring.available - RoomPacket.samplesPerPacket * 2)
+            }
+            let read = primed ? ring.read(into: output, count: frames) : 0
+            if read < frames {
+                output.advanced(by: read).update(repeating: 0, count: frames - read)
+                primed = false
+            }
+            if receiving {
+                _ = vocalNoise.process(output, count: frames)
+                for index in 0..<frames {
+                    output[index] = Self.limit(compressor.process(output[index] * Self.micGain))
+                }
+            }
+            let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            let hasSignal = widener.process(output, right, count: frames)
+            for buffer in buffers.dropFirst(2) {
+                buffer.mData?.assumingMemoryBound(to: Float.self).update(from: output, count: frames)
+            }
+            isSilence.pointee = ObjCBool(!hasSignal)
+            return 0
+        }
+
+        let bands = vocalEQ.bands
+        bands[0].filterType = .highPass
+        bands[0].frequency = 95
+        bands[1].filterType = .parametric
+        bands[1].frequency = 350
+        bands[1].bandwidth = 1.3
+        bands[2].filterType = .parametric
+        bands[2].frequency = 3000
+        bands[2].bandwidth = 1.8
+        bands[3].filterType = .highShelf
+        bands[3].frequency = 10_000
+        for band in bands { band.bypass = false }
+
+        echo.wetDryMix = 100
+        reverb.wetDryMix = 100
+
+        engine.attach(source)
+        engine.attach(vocalEQ)
+        engine.attach(echo)
+        engine.attach(reverb)
+        engine.attach(echoReturn)
+        engine.attach(reverbReturn)
+        engine.attach(voiceBus)
+        engine.connect(source, to: vocalEQ, format: format)
+        engine.connect(vocalEQ, to: [
+            AVAudioConnectionPoint(node: voiceBus, bus: 0),
+            AVAudioConnectionPoint(node: echo, bus: 0),
+            AVAudioConnectionPoint(node: reverb, bus: 0),
+        ], fromBus: 0, format: format)
+        engine.connect(echo, to: echoReturn, format: format)
+        engine.connect(echoReturn, to: voiceBus, fromBus: 0, toBus: 1, format: format)
+        engine.connect(reverb, to: reverbReturn, format: format)
+        engine.connect(reverbReturn, to: voiceBus, fromBus: 0, toBus: 2, format: format)
+        engine.connect(voiceBus, to: engine.mainMixerNode, format: format)
+        setVolume(MixerControl.mic.defaultLevel)
+        setPreset(preset)
+    }
+
+    func start() throws {
+        if !engine.isRunning { try engine.start() }
+    }
+
+    var isRunning: Bool { engine.isRunning }
+
+    static func amplify(_ sample: Float) -> Float {
+        limit(sample * micGain)
+    }
+
+    // Rounds off strong peaks smoothly. Samples below 0.5 pass unchanged.
+    static func limit(_ sample: Float) -> Float {
+        let magnitude = abs(sample)
+        guard magnitude > 0.5 else { return sample }
+        let excess = magnitude - 0.5
+        let limited = 0.5 + excess / (1 + 2.5 * excess)
+        return sample < 0 ? -limited : limited
+    }
+
+    func setVolume(_ value: Double) {
+        voiceBus.outputVolume = Float(value)
+    }
+
+    func setVocalNoiseReduction(_ value: Double) {
+        vocalNoise.setStrength(value)
+    }
+
+    func setEchoMix(_ value: Double) {
+        echoLevel = min(max(value, 0), 1)
+        updateReturns()
+    }
+
+    func setReverbMix(_ value: Double) {
+        reverbLevel = min(max(value, 0), 1)
+        updateReturns()
+    }
+
+    func setPreset(_ preset: VoicePreset) {
+        self.preset = preset
+        let sound = preset.sound
+        reverb.loadFactoryPreset(sound.reverb)
+        reverb.wetDryMix = 100
+        echo.delayTime = sound.echoTime
+        echo.feedback = sound.echoFeedback
+        echo.lowPassCutoff = sound.echoLowPass
+        let bands = vocalEQ.bands
+        bands[1].gain = sound.boxDB
+        bands[2].gain = sound.presenceDB
+        bands[3].gain = sound.airDB
+        widener.setAmount(sound.width)
+        updateReturns()
+    }
+
+    private func updateReturns() {
+        echoReturn.outputVolume = Float(echoLevel) * preset.sound.echoReturn
+        reverbReturn.outputVolume = Float(reverbLevel) * preset.sound.reverbReturn
+    }
+}
+
+// What the room sounds like. Echo and Room reverb still set how much of each effect is heard.
+enum VoicePreset: String, CaseIterable, Identifiable, Sendable {
+    case ktv, studio, concert, shower, church
+
+    struct Sound {
+        let reverb: AVAudioUnitReverbPreset
+        let reverbReturn: Float // Reverb level at 100% Room reverb.
+        let echoTime: TimeInterval
+        let echoFeedback: Float // Percent.
+        let echoLowPass: Float // Hz.
+        let echoReturn: Float // Echo level at 100% Echo.
+        let boxDB: Float // 350 Hz.
+        let presenceDB: Float // 3 kHz.
+        let airDB: Float // 10 kHz and up.
+        let width: Float // Level of the stereo double.
+    }
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .ktv: "KTV"
+        case .studio: "Studio"
+        case .concert: "Concert"
+        case .shower: "Shower"
+        case .church: "Church"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .ktv: "Warm hall with a rhythmic echo, like a karaoke room."
+        case .studio: "Close, clear voice with a short plate and a light slap."
+        case .concert: "Big hall, longer echo, and a wider voice."
+        case .shower: "Small bright room with quick reflections."
+        case .church: "Long, spacious cathedral tail."
+        }
+    }
+
+    var sound: Sound {
+        switch self {
+        case .ktv:
+            Sound(reverb: .mediumHall, reverbReturn: 0.55, echoTime: 0.185, echoFeedback: 32, echoLowPass: 4300,
+                  echoReturn: 0.8, boxDB: -2.5, presenceDB: 1.5, airDB: 0, width: 0.22)
+        case .studio:
+            Sound(reverb: .plate, reverbReturn: 0.4, echoTime: 0.11, echoFeedback: 12, echoLowPass: 6000,
+                  echoReturn: 0.35, boxDB: -3, presenceDB: 2.5, airDB: 3, width: 0.12)
+        case .concert:
+            Sound(reverb: .largeHall, reverbReturn: 0.7, echoTime: 0.26, echoFeedback: 38, echoLowPass: 3800,
+                  echoReturn: 0.85, boxDB: -2, presenceDB: 2, airDB: 1.5, width: 0.32)
+        case .shower:
+            Sound(reverb: .smallRoom, reverbReturn: 0.9, echoTime: 0.06, echoFeedback: 18, echoLowPass: 5000,
+                  echoReturn: 0.3, boxDB: 1, presenceDB: 1, airDB: 2, width: 0.15)
+        case .church:
+            Sound(reverb: .cathedral, reverbReturn: 0.75, echoTime: 0.34, echoFeedback: 30, echoLowPass: 3000,
+                  echoReturn: 0.5, boxDB: -2, presenceDB: 1, airDB: 1, width: 0.3)
+        }
+    }
+}
+
+// Evens out the boosted mic level before the peak limiter, so loud notes keep their tone
+// instead of being flattened by the limiter. Only the render thread uses an instance.
+struct VocalCompressor {
+    static let thresholdDB: Float = -12
+    static let ratio: Float = 3
+    static let kneeDB: Float = 6
+    static let makeupDB: Float = 2
+
+    private let attack = Self.smoothing(seconds: 0.004)
+    private let release = Self.smoothing(seconds: 0.14)
+    // The level detector ignores rumble below about 120 Hz.
+    private let detectorLowCut = 1 / (1 + 2 * Float.pi * 120 / Float(RoomPacket.sampleRate))
+    private var envelope: Float = 0
+    private var lastInput: Float = 0
+    private var lowCut: Float = 0
+
+    static func gainDB(atLevelDB level: Float) -> Float {
+        let over = level - thresholdDB
+        let slope = 1 / ratio - 1
+        let reduction: Float
+        if 2 * over <= -kneeDB {
+            reduction = 0
+        } else if 2 * over >= kneeDB {
+            reduction = slope * over
+        } else {
+            let into = over + kneeDB / 2
+            reduction = slope * into * into / (2 * kneeDB)
+        }
+        return reduction + makeupDB
+    }
+
+    mutating func process(_ sample: Float) -> Float {
+        lowCut = detectorLowCut * (lowCut + sample - lastInput)
+        lastInput = sample
+        let level = abs(lowCut)
+        envelope += (level > envelope ? attack : release) * (level - envelope)
+        let levelDB = 20 * log10(max(envelope, 1e-5))
+        return sample * pow(10, Self.gainDB(atLevelDB: levelDB) / 20)
+    }
+
+    mutating func reset() {
+        envelope = 0
+        lastInput = 0
+        lowCut = 0
+    }
+
+    private static func smoothing(seconds: Float) -> Float {
+        1 - exp(-1 / (seconds * Float(RoomPacket.sampleRate)))
+    }
+}
+
+// Adds two quiet copies of the voice, about 14 and 21 ms late and drifting by a few cents,
+// one on each side. The voice itself stays centered; the copies make it sound wider.
+// Only the render thread processes audio; the amount is shared with the mixer UI.
+final class VocalWidener: @unchecked Sendable {
+    private static let size = 2048
+    private static let mask = size - 1
+    private static let sampleRate = Float(RoomPacket.sampleRate)
+    private static let leftDelay = 0.014 * sampleRate
+    private static let rightDelay = 0.021 * sampleRate
+    private static let drift = 0.0016 * sampleRate
+    private static let leftStep = 2 * Float.pi * 0.43 / sampleRate
+    private static let rightStep = 2 * Float.pi * 0.37 / sampleRate
+
+    private let amountPermille = Atomic<Int>(0)
+    private let history: UnsafeMutablePointer<Float>
+    private var written = 0
+    private var leftPhase: Float = 0
+    private var rightPhase: Float = 1.7
+    private var level: Float = 0
+
+    init() {
+        history = .allocate(capacity: Self.size)
+        history.initialize(repeating: 0, count: Self.size)
+    }
+
+    deinit {
+        history.deinitialize(count: Self.size)
+        history.deallocate()
+    }
+
+    func setAmount(_ value: Float) {
+        let bounded = value.isFinite ? min(max(value, 0), 1) : 0
+        amountPermille.store(Int((bounded * 1000).rounded()), ordering: .relaxed)
+    }
+
+    // Reads the mono voice from left and writes the stereo result in place.
+    // Returns whether any output sample is nonzero.
+    func process(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>?, count: Int) -> Bool {
+        let target = Float(amountPermille.load(ordering: .relaxed)) / 1000
+        var hasSignal = false
+        for index in 0..<count {
+            let voice = left[index]
+            written = (written + 1) & Self.mask
+            history[written] = voice
+            level += 0.0005 * (target - level)
+            let leftCopy = read(Self.leftDelay + Self.drift * sin(leftPhase))
+            let rightCopy = read(Self.rightDelay + Self.drift * sin(rightPhase))
+            leftPhase += Self.leftStep
+            if leftPhase > 2 * .pi { leftPhase -= 2 * .pi }
+            rightPhase += Self.rightStep
+            if rightPhase > 2 * .pi { rightPhase -= 2 * .pi }
+            if let right {
+                left[index] = voice + level * leftCopy
+                right[index] = voice + level * rightCopy
+                hasSignal = hasSignal || left[index] != 0 || right[index] != 0
+            } else {
+                left[index] = voice + level * 0.5 * (leftCopy + rightCopy)
+                hasSignal = hasSignal || left[index] != 0
+            }
+        }
+        return hasSignal
+    }
+
+    private func read(_ delay: Float) -> Float {
+        let whole = Int(delay)
+        let fraction = delay - Float(whole)
+        let newer = history[(written - whole) & Self.mask]
+        let older = history[(written - whole - 1) & Self.mask]
+        return newer + fraction * (older - newer)
+    }
+}
