@@ -1013,17 +1013,18 @@ final class LivingRoomScene: NSObject {
         add(amp)
 
         // Two corded mics wait on the cabinet top, next to the TV.
-        mic(at: (0.55, 0.47 + 0.02, z + 0.08), turn: 0.3)
-        mic(at: (0.66, 0.47 + 0.02, z + 0.13), turn: -0.15)
+        // Near the front edge, so they lie below the QR stand rather than across it.
+        mic(at: (0.55, 0.47 + 0.02, z + 0.14), turn: 0.3)
+        mic(at: (0.66, 0.47 + 0.02, z + 0.19), turn: -0.15)
         let cables: [[SIMD3<Float>]] = [
-            [[0.628, 0.49, -2.160], [0.662, 0.477, -2.153], [0.727, 0.474, -2.193],
+            [[0.628, 0.49, -2.100], [0.662, 0.477, -2.093], [0.727, 0.474, -2.163],
              [0.752, 0.474, -2.267], [0.733, 0.475, -2.343], [0.757, 0.472, -2.423]],
-            [[0.741, 0.490, -2.148], [0.765, 0.477, -2.185], [0.776, 0.474, -2.278],
+            [[0.741, 0.490, -2.088], [0.765, 0.477, -2.150], [0.776, 0.474, -2.278],
              [0.779, 0.474, -2.375], [0.791, 0.470, -2.436]],
         ]
         add(wireBundle(cables, radius: 0.0026, material: rubber))
         // Right of the TV, behind the mics, a little smaller than the one on the table. The photo balances it on the left.
-        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.50, 0.47, -2.30), yaw: -0.25, scale: 0.8)
+        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.62, 0.47, -2.27), yaw: -0.25, scale: 0.85)
     }
 
     private func mic(at p: (Double, Double, Double), turn: Double) {
@@ -1111,7 +1112,7 @@ final class LivingRoomScene: NSObject {
         photo.addChildNode(frame)
         photo.addChildNode(at(plane(0.165, 0.11, matte(RoomTextures.photo(), rough: 0.3)), (0, 0, 0.0076)))
         photo.eulerAngles = SCNVector3(-0.18, 0.25, 0)
-        add(photo, at: (-0.84, 0.47 + 0.068, -2.18))
+        add(photo, at: (-0.90, 0.47 + 0.068, -2.16))
         for i in 0..<4 {
             let disc = box(0.14, 0.01, 0.125, matte(NSColor(white: i % 2 == 0 ? 0.08 : 0.75, alpha: 1), rough: 0.3))
             disc.eulerAngles.y = CGFloat(Double(i) * 0.07 - 0.1)
