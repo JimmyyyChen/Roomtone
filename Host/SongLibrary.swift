@@ -27,6 +27,12 @@ extension SavedSong {
         return "f" + String(SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined().prefix(12))
     }
 
+    /// Its 歌號, the same one the phone shows.
+    var number: String { SongNumber.of(phoneID) }
+
+    /// Whether the file has a picture, so it can play on the TV while nobody sings (公播).
+    var hasPicture: Bool { ["mp4", "mov", "m4v"].contains(file.pathExtension.lowercased()) }
+
     /// This song as the phone's song book shows it.
     @MainActor var forPhone: LibrarySong {
         let backing: Bool = {
@@ -82,8 +88,29 @@ final class SongLibrary: ObservableObject {
     private static let examples = ["我是機車少女 - Last Summer (月亮惹的禍)", "海豚刑警 - 安平之光"]
         .compactMap { Bundle.main.url(forResource: $0, withExtension: "mp4") }
 
+    /// How many times each song was sung from My songs, by its phone id, for 熱門點播.
+    @Published private(set) var plays: [String: Int] = UserDefaults.standard.dictionary(forKey: "SongPlays") as? [String: Int] ?? [:]
+
     init() {
         reload()
+    }
+
+    func notePlayed(_ song: SavedSong) {
+        plays[song.phoneID, default: 0] += 1
+        UserDefaults.standard.set(plays, forKey: "SongPlays")
+    }
+
+    /// 熱門點播: the most-sung songs, then the newest.
+    func top(_ count: Int) -> [SavedSong] {
+        Array(songs.enumerated().sorted { a, b in
+            let x = plays[a.element.phoneID] ?? 0, y = plays[b.element.phoneID] ?? 0
+            return x != y ? x > y : a.offset < b.offset
+        }.map(\.element).prefix(count))
+    }
+
+    /// The song with this 歌號, if there is one.
+    func song(number: String) -> SavedSong? {
+        songs.first { $0.number == number }
     }
 
     func reload() {
@@ -152,6 +179,8 @@ final class SongLibrary: ObservableObject {
     }
 
     func matches(_ query: String) -> [SavedSong] {
+        let typed = query.trimmingCharacters(in: .whitespaces)
+        if SongNumber.isNumber(typed) { return songs.filter { $0.number == typed } }
         let words = Self.fold(query).split(separator: " ")
         guard !words.isEmpty else { return [] }
         return songs.filter { song in

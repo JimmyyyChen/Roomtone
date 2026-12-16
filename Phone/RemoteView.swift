@@ -287,7 +287,20 @@ struct RemoteView: View {
         let text = model.searchText
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            page.notes = [tr("輸入歌名或歌手來點歌。", "Enter a song or artist to search."), tr("按「麥克風」，再點開關就能唱。", "Tap Mic, then tap the switch to sing.")]
+            page.notes = [tr("輸入歌名、歌手或歌號來點歌。", "Enter a song, artist or song number."), tr("按「麥克風」，再點開關就能唱。", "Tap Mic, then tap the switch to sing.")]
+            return page
+        }
+        if SongNumber.isNumber(trimmed) {
+            // A 歌號 from the TV or the song book.
+            if let song = client.library?.first(where: { $0.number == trimmed }) {
+                page.rows = [Row(id: "n-" + song.id, text: song.number + " " + song.title,
+                                 right: song.backing ? tr("伴唱", "KTV") : "",
+                                 action: { model.press(); field = nil
+                                           model.choosing = .init(title: song.title, channel: nil,
+                                                                  video: song.video, savedID: song.id) })]
+            } else {
+                page.notes = [tr("查無此歌號", "No song with that number")]
+            }
             return page
         }
         if let video = YouTubeVideo(link: text) {
@@ -328,7 +341,7 @@ struct RemoteView: View {
             var page = Page(title: tr("◀ 我的歌曲", "◀ My songs"))
             let songs = client.library ?? []
             page.rows = songs.map { song in
-                Row(id: "m-" + song.id, text: song.title,
+                Row(id: "m-" + song.id, text: song.number + " " + song.title,
                     right: song.video.map { queued($0) } == true ? "✓" : song.backing ? tr("伴唱", "KTV") : "",
                     action: { model.press(); model.choosing = .init(title: song.title, channel: nil,
                                                                      video: song.video, savedID: song.id) })

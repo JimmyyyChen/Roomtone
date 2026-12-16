@@ -246,6 +246,25 @@ struct LibrarySong: Codable, Identifiable, Equatable {
     }
 }
 
+/// A song's 歌號: five digits, like the numbers in a KTV song book. The Mac and the phone both work it out
+/// from the song's `LibrarySong` id, so the same song has the same number everywhere.
+enum SongNumber {
+    static func of(_ id: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in id.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return String(10000 + hash % 90000)
+    }
+
+    /// Whether the text is a whole 歌號.
+    static func isNumber(_ text: String) -> Bool {
+        text.count == 5 && text.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+}
+
+extension LibrarySong {
+    var number: String { SongNumber.of(id) }
+}
+
 /// One datagram's worth of the Mac's songs.
 struct SongLibraryPage: Codable {
     static let pageSize = 4

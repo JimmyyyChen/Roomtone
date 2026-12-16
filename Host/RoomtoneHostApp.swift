@@ -192,6 +192,9 @@ private struct StageView: View {
                                                  playVideo: { room.loadSong(KaraokeTrack(video: $0), autoplay: true) },
                                                  add: { room.addSong(KaraokeTrack(video: $0)) },
                                                  addFile: { options.showFilePicker = true }))
+        } standby: { size in
+            KTVStandby(size: size, queued: room.songs.upcoming.count, library: library, play: playSaved,
+                       openBook: { LivingRoomModel.shared.openBook(.mine) })
         }
         .overlay(alignment: .top) { PlaybackNotice { vocalNotice }.padding(.top, 60) }
     }
@@ -502,6 +505,7 @@ private struct StageView: View {
     /// Plays a song from My songs. A saved YouTube song becomes the current song, so the iPhone shows it too.
     private func playSaved(_ song: SavedSong) {
         options.autoplay = song.id
+        library.notePlayed(song)
         if let video = song.video {
             room.loadSong(KaraokeTrack(video: video))
         } else {

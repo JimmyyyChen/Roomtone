@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 // The room's controls, drawn like the gear in a 2000s Taiwanese KTV room: the song machine's blue
@@ -616,7 +617,7 @@ struct KTVSongBook: View {
                 message(tr("還沒有歌。用 YouTube 搜尋，或加入檔案。", "Search YouTube or add a file from this Mac to get started."))
             }
             ForEach(Array(library.songs.enumerated()), id: \.element.id) { index, song in
-                row(number: index + 1, id: song.id, title: song.title, detail: savedDetail(song)) {
+                row(number: index + 1, code: song.number, id: song.id, title: song.title, detail: savedDetail(song)) {
                     queueButton(song.video)
                     Button(tr("立即播放", "Play now")) { actions.playSaved(song) }
                         .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
@@ -641,7 +642,7 @@ struct KTVSongBook: View {
         let saved = pasted == nil ? library.matches(query) : []
         return VStack(spacing: 5 * k) {
             HStack(spacing: 6 * k) {
-                TextField("", text: $query, prompt: Text(tr("歌名、歌手，或貼上 YouTube 連結", "Song, artist, or YouTube link")).foregroundStyle(.white.opacity(0.65)))
+                TextField("", text: $query, prompt: Text(tr("歌名、歌手、歌號，或貼上 YouTube 連結", "Song, artist, song number, or YouTube link")).foregroundStyle(.white.opacity(0.65)))
                     .textFieldStyle(.plain)
                     .font(.system(size: 14 * k, weight: .bold))
                     .foregroundStyle(.white)
@@ -662,7 +663,7 @@ struct KTVSongBook: View {
                     }
                 } else {
                     ForEach(Array(saved.enumerated()), id: \.element.id) { index, song in
-                        row(number: index + 1, id: song.id, title: song.title, detail: tr("我的歌曲 · ", "My songs · ") + savedDetail(song)) {
+                        row(number: index + 1, code: song.number, id: song.id, title: song.title, detail: tr("我的歌曲 · ", "My songs · ") + savedDetail(song)) {
                             queueButton(song.video)
                             Button(tr("立即播放", "Play now")) { actions.playSaved(song) }
                                 .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
@@ -755,14 +756,15 @@ struct KTVSongBook: View {
         .scrollIndicators(.automatic)
     }
 
-    private func row<Buttons: View>(number: Int, id: String, title: String, detail: String,
+    private func row<Buttons: View>(number: Int, code: String? = nil, id: String, title: String, detail: String,
                                     @ViewBuilder buttons: () -> Buttons) -> some View {
         let lit = hovered == id
         return HStack(spacing: 8 * k) {
-            Text(number == 0 ? tr("現正", "NOW") : String(format: "%03d", number))
+            Text(code ?? (number == 0 ? tr("現正", "NOW") : String(format: "%03d", number)))
                 .font(.system(size: 11 * k, weight: .heavy, design: .monospaced))
                 .foregroundStyle(KTV.yellow)
-                .frame(width: 34 * k, alignment: .leading)
+                .frame(width: (code == nil ? 34 : 42) * k, alignment: .leading)
+                .help(code == nil ? "" : tr("歌號", "Song number"))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(KTVType.key(15 * k))
@@ -940,61 +942,173 @@ struct PairingBadge: View {
     }
 }
 
-/// The TV with no song: the song machine’s welcome screen.
+/// The TV with no song: the song machine's 公播 screen, like a KTV room waiting for its first song.
+/// A saved MV plays without sound, 熱門點播 lists the most-sung songs with their 歌號, a 歌號 box takes
+/// five digits from the keyboard, and a 跑馬燈 scrolls the house rules along the bottom.
 struct KTVStandby: View {
     let size: CGSize
     let queued: Int
+    @ObservedObject var library: SongLibrary
+    let play: (SavedSong) -> Void
     let openBook: () -> Void
+
+    @StateObject private var reel = PublicPlay()
+    @StateObject private var pad = SongNumberPad()
 
     private var k: CGFloat { min(2.2, max(0.6, size.height / 400)) }
 
-    /// An old TV's AV-input blue screen with the set's own green and white on-screen letters,
-    /// the way a home KTV box sat waiting for a song around 2005.
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.6)) { timeline in
-            let blink = Int(timeline.date.timeIntervalSinceReferenceDate / 0.6) % 2 == 0
-            ZStack {
-                VStack {
+        ZStack {
+            background
+            TimelineView(.periodic(from: .now, by: 0.6)) { timeline in
+                let blink = Int(timeline.date.timeIntervalSinceReferenceDate / 0.6) % 2 == 0
+                VStack(spacing: 0) {
                     HStack(alignment: .top) {
-                        osd("AV 1", 22, KTV.osdGreen)
+                        publicTag
                         Spacer()
-                        osd(Self.clock.string(from: timeline.date), 18, KTV.osdGreen)
-                    }
-                    Spacer()
-                    HStack {
-                        osd(tr("已點 \(queued) 首", "QUEUE \(queued)"), 15, KTV.osdYellow)
-                        Spacer()
-                        osd("STEREO", 15, KTV.osdGreen)
-                    }
-                }
-                .padding(.horizontal, 26 * k).padding(.vertical, 18 * k)
-                VStack(spacing: 8 * k) {
-                    Text(tr("請點歌", "SELECT A SONG"))
-                        .font(.system(size: 46 * k, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 0, x: 3 * k, y: 3 * k)
-                    osd(tr("PLEASE SELECT A SONG", "請點歌"), 14, .white)
-                    Button(action: openBook) {
-                        HStack(spacing: 8 * k) {
-                            Text("▶").opacity(blink ? 1 : 0)
-                            Text(tr("點歌本  SONG BOOK", "SONG BOOK  點歌本"))
+                        VStack(alignment: .trailing, spacing: 4 * k) {
+                            osd(Self.clock.string(from: timeline.date), 18, KTV.osdGreen)
+                            osd(tr("已點 \(queued) 首", "QUEUE \(queued)"), 13, KTV.osdYellow)
                         }
-                        .font(.system(size: 17 * k, weight: .heavy, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k)
-                        .padding(.horizontal, 16 * k).padding(.vertical, 7 * k)
-                        .overlay(Rectangle().strokeBorder(.white, lineWidth: 2 * k)
-                            .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 12 * k)
+                    .padding(.horizontal, 18 * k).padding(.top, 14 * k)
+                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom, spacing: 14 * k) {
+                        VStack(alignment: .leading, spacing: 9 * k) {
+                            if let song = reel.current { nowShowing(song) }
+                            numberBox(blink: blink)
+                            bookButton(blink: blink)
+                        }
+                        Spacer(minLength: 0)
+                        chart
+                    }
+                    .padding(.horizontal, 18 * k).padding(.bottom, 10 * k)
+                    Marquee(text: Self.rules(), k: k)
                 }
             }
         }
         .frame(width: size.width, height: size.height)
-        .background(LinearGradient(colors: [Color(red: 0.06, green: 0.18, blue: 0.74), Color(red: 0.03, green: 0.11, blue: 0.6)],
-                                   startPoint: .top, endPoint: .bottom))
+        .clipped()
+        .onAppear {
+            reel.start(library.songs.filter(\.hasPicture).shuffled())
+            pad.submit = { number in
+                guard let song = library.song(number: number) else { return false }
+                play(song)
+                return true
+            }
+            pad.listen()
+        }
+        .onDisappear {
+            reel.stop()
+            pad.stop()
+        }
+        .onChange(of: library.songs.filter(\.hasPicture).map(\.id)) {
+            reel.start(library.songs.filter(\.hasPicture).shuffled())
+        }
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        // The blue AV screen shows while there's no MV, and between clips.
+        LinearGradient(colors: [Color(red: 0.06, green: 0.18, blue: 0.74), Color(red: 0.03, green: 0.11, blue: 0.6)],
+                       startPoint: .top, endPoint: .bottom)
+        PlayerLayerView(player: reel.player)
+            .opacity(reel.current == nil ? 0 : 1)
+            .animation(.easeInOut(duration: 0.5), value: reel.current?.id)
+        // Darker at the top and bottom, so the letters read over any MV.
+        LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.25),
+                               .init(color: .clear, location: 0.5), .init(color: .black.opacity(0.7), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    private var publicTag: some View {
+        HStack(spacing: 6 * k) {
+            Text(tr("公播", "PUBLIC"))
+                .font(.system(size: 15 * k, weight: .heavy))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7 * k).padding(.vertical, 2 * k)
+                .background(Color(red: 0.85, green: 0.1, blue: 0.1))
+            osd(tr("歡迎光臨", "WELCOME"), 15, .white)
+        }
+    }
+
+    private func nowShowing(_ song: SavedSong) -> some View {
+        HStack(spacing: 7 * k) {
+            Text("♪").foregroundStyle(KTV.osdYellow)
+            Text(song.title).foregroundStyle(.white).lineLimit(1)
+            Text(tr("歌號 ", "NO. ") + song.number).foregroundStyle(KTV.osdGreen)
+        }
+        .font(.system(size: 12 * k, weight: .heavy))
+        .shadow(color: .black, radius: 0, x: 1.5 * k, y: 1.5 * k)
+        .frame(maxWidth: size.width * 0.55, alignment: .leading)
+        .transition(.opacity)
+    }
+
+    /// Five boxes, like the 伴唱機's 歌號 entry. Digits come from the keyboard.
+    private func numberBox(blink: Bool) -> some View {
+        let digits = Array(pad.typed)
+        return VStack(alignment: .leading, spacing: 5 * k) {
+            osd(pad.miss ? tr("查無此歌號", "NO SUCH SONG") : tr("請輸入歌號", "ENTER SONG NO."), 14,
+                pad.miss ? Color(red: 1, green: 0.35, blue: 0.3) : KTV.osdYellow)
+            HStack(spacing: 5 * k) {
+                ForEach(0..<5, id: \.self) { index in
+                    Text(index < digits.count ? String(digits[index]) : index == digits.count && blink ? "_" : " ")
+                        .font(.system(size: 24 * k, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .frame(width: 25 * k, height: 34 * k)
+                        .background(.black.opacity(0.6))
+                        .overlay(Rectangle().strokeBorder(.white.opacity(0.85), lineWidth: 1.5 * k))
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tr("歌號 \(pad.typed)", "Song number \(pad.typed)"))
+    }
+
+    private func bookButton(blink: Bool) -> some View {
+        Button(action: openBook) {
+            HStack(spacing: 7 * k) {
+                Text("▶").opacity(blink ? 1 : 0)
+                Text(tr("點歌本  SONG BOOK", "SONG BOOK  點歌本"))
+            }
+            .font(.system(size: 14 * k, weight: .heavy, design: .monospaced))
+            .foregroundStyle(.white)
+            .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k)
+            .padding(.horizontal, 12 * k).padding(.vertical, 6 * k)
+            .background(.black.opacity(0.35))
+            .overlay(Rectangle().strokeBorder(.white, lineWidth: 2 * k))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 熱門點播: the five most-sung songs, with their 歌號.
+    @ViewBuilder
+    private var chart: some View {
+        let songs = library.top(5)
+        if !songs.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(tr("熱門點播 TOP 5", "TOP 5 SONGS"))
+                    .font(.system(size: 13 * k, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8 * k).padding(.vertical, 4 * k)
+                    .background(Color(red: 0.85, green: 0.1, blue: 0.1))
+                ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                    HStack(spacing: 6 * k) {
+                        Text("\(index + 1)").foregroundStyle(KTV.osdYellow).frame(width: 11 * k)
+                        Text(song.number).foregroundStyle(KTV.osdGreen)
+                        Text(song.title).foregroundStyle(.white).lineLimit(1)
+                    }
+                    .font(.system(size: 11 * k, weight: .heavy, design: .monospaced))
+                    .padding(.horizontal, 8 * k).padding(.vertical, 3.5 * k)
+                    .background(index.isMultiple(of: 2) ? Color.white.opacity(0.06) : .clear)
+                }
+            }
+            .frame(width: size.width * 0.38)
+            .background(.black.opacity(0.62))
+            .overlay(Rectangle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+        }
     }
 
     private func osd(_ text: String, _ points: CGFloat, _ color: Color) -> some View {
@@ -1005,12 +1119,208 @@ struct KTVStandby: View {
             .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k)
     }
 
+    /// The 跑馬燈: real KTV house rules, and a few for a home.
+    static func rules() -> String {
+        [tr("文明娛樂 拒絕黃賭毒", "Clean fun only: say no to vice"),
+         tr("點歌請輸入歌號，或按 SONGS 開點歌本", "Type a song number, or press SONGS for the song book"),
+         tr("喝酒不開車 開車不喝酒", "If you drink, don't drive"),
+         tr("珍愛生命 拒絕霸麥", "Love life. Share the mic."),
+         tr("高音請量力而為", "High notes at your own risk"),
+         tr("麥克風請勿甩動", "Please don't swing the mic"),
+         tr("鄰居已睡 音量請適中", "The neighbors are asleep. Mind the volume."),
+         tr("走音不可恥 不唱才可惜", "Off key is fine. Not singing is the crime."),
+         tr("唱完請把麥克風交給下一位", "Pass the mic when your song ends"),
+         tr("需要服務請找媽媽", "Need service? Ask Mom.")]
+            .joined(separator: "　　★　　")
+    }
+
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "a h:mm"
         return formatter
     }()
+}
+
+/// A line of text that scrolls right to left, forever, like a KTV screen's 跑馬燈.
+private struct Marquee: View {
+    let text: String
+    let k: CGFloat
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
+                let speed = 55 * k
+                let loop = max(1, width + proxy.size.width)
+                let moved = CGFloat(timeline.date.timeIntervalSinceReferenceDate) * speed
+                line
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+                    .offset(x: proxy.size.width - moved.truncatingRemainder(dividingBy: loop))
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(height: 24 * k)
+        .clipped()
+        .background(.black.opacity(0.78))
+        .overlay(alignment: .top) { Rectangle().fill(KTV.osdYellow.opacity(0.7)).frame(height: max(1, 1.5 * k)) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+
+    private var line: some View {
+        Text(text)
+            .font(.system(size: 14 * k, weight: .heavy))
+            .foregroundStyle(KTV.osdYellow)
+            .shadow(color: .black, radius: 0, x: 1.5 * k, y: 1.5 * k)
+            .lineLimit(1)
+    }
+}
+
+/// 公播: plays a bit of each saved MV with no sound, one after another, while the TV waits for a song.
+@MainActor
+final class PublicPlay: ObservableObject {
+    let player = AVPlayer()
+    @Published private(set) var current: SavedSong?
+    private var songs: [SavedSong] = []
+    private var task: Task<Void, Never>?
+
+    init() {
+        player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+    }
+
+    func start(_ list: [SavedSong]) {
+        guard list.map(\.id).sorted() != songs.map(\.id).sorted() || task == nil else { return }
+        stop()
+        songs = list
+        guard !list.isEmpty else { return }
+        task = Task { [weak self] in
+            var index = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let song = self.songs[index % self.songs.count]
+                index += 1
+                let asset = AVURLAsset(url: song.file)
+                let seconds = (try? await asset.load(.duration).seconds) ?? 0
+                guard !Task.isCancelled else { return }
+                guard seconds.isFinite, seconds > 5 else {
+                    if self.songs.count == 1 { return }
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                // Start near the chorus, the way a 公播 reel cuts in.
+                let start = seconds > 60 ? seconds * 0.3 : 0
+                let item = AVPlayerItem(asset: asset)
+                self.player.replaceCurrentItem(with: item)
+                await self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
+                                       toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+                guard !Task.isCancelled else { return }
+                self.player.play()
+                self.current = song
+                try? await Task.sleep(for: .seconds(min(22, max(5, seconds - start - 1))))
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        current = nil
+        songs = []
+    }
+}
+
+/// The 歌號 keys: digits typed on the Mac's keyboard while the TV waits. Five digits play that song.
+@MainActor
+final class SongNumberPad: ObservableObject {
+    @Published private(set) var typed = ""
+    @Published private(set) var miss = false
+    /// Plays the song with this number. Returns false if there's none.
+    var submit: ((String) -> Bool)?
+    private var monitor: Any?
+    private var forget: Task<Void, Never>?
+
+    func listen() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.handle(event) == true ? nil : event }
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        forget?.cancel()
+        typed = ""
+        miss = false
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              !(event.window?.firstResponder is NSText) else { return false }
+        if let key = event.charactersIgnoringModifiers, key.count == 1, let digit = key.first,
+           digit.isASCII, digit.isNumber {
+            miss = false
+            if typed.count >= 5 { typed = "" }
+            typed.append(digit)
+            if typed.count == 5 { finish() } else { forgetLater() }
+            return true
+        }
+        guard !typed.isEmpty else { return false }
+        switch event.keyCode {
+        case 51, 117: typed.removeLast(); return true   // delete
+        case 53: typed = ""; return true                // escape
+        default: return false
+        }
+    }
+
+    private func finish() {
+        let number = typed
+        if submit?(number) == true {
+            typed = ""
+        } else {
+            miss = true
+            forget?.cancel()
+            forget = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.6))
+                guard !Task.isCancelled else { return }
+                self?.typed = ""
+                self?.miss = false
+            }
+        }
+    }
+
+    /// Half-typed numbers clear after a while, like the real machine.
+    private func forgetLater() {
+        forget?.cancel()
+        forget = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            self?.typed = ""
+        }
+    }
+}
+
+/// An AVPlayer's picture, filling its frame.
+struct PlayerLayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspectFill
+        view.layer = layer
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        (view.layer as? AVPlayerLayer)?.player = player
+    }
 }
 
 // MARK: - The amplifier

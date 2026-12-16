@@ -227,7 +227,7 @@ final class LivingRoomModel: ObservableObject {
 /// The whole Mac window: a 3D living room set up like a 2000s Taiwanese KTV room. The TV is the song machine's
 /// screen (點歌 pages, the welcome screen, 下一首), a KTV button panel sits under it, and the amp's faceplate
 /// sets the mic. Music videos fill the stage while the pointer is still.
-struct LivingRoomStage<Player: View, Book: View>: View {
+struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     @ObservedObject var room: RoomHost
     @ObservedObject var deck: LocalTrackDeck
     @ObservedObject var lyrics: LyricsStore
@@ -244,6 +244,8 @@ struct LivingRoomStage<Player: View, Book: View>: View {
     @ViewBuilder let player: () -> Player
     /// The song machine's 點歌 pages, made for a TV screen of the given size.
     @ViewBuilder let songBook: (CGSize) -> Book
+    /// The song machine's 公播 screen, for a TV of the given size, while no song is on.
+    @ViewBuilder let standby: (CGSize) -> Idle
     @ObservedObject var model = LivingRoomModel.shared
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -395,10 +397,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         switch tv {
         case .off:
             if visible, !book {
-                onTube(rect) {
-                    KTVStandby(size: rect.size, queued: room.songs.upcoming.count,
-                               openBook: { model.openBook(.mine) })
-                }
+                onTube(rect) { standby(rect.size) }
             }
         case .youtube:
             // YouTube's player can't be drawn onto the 3D screen, so it sits flat on top of it, or fills the window.
@@ -444,18 +443,9 @@ struct LivingRoomStage<Player: View, Book: View>: View {
                 marks(rect)
             }
         }
-        if book {
-            // Let the book extend past the bezel on small TVs so the song list stays readable.
-            let width = min(size.width - 180, (size.height - 124) * 16 / 9)
-            let bookSize = CGSize(width: width, height: width * 9 / 16)
-            Color.black.opacity(0.66)
-                .onTapGesture { model.bookOpen = false }
-            songBook(bookSize)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(KTV.gold.opacity(0.65)))
-                .shadow(color: .black.opacity(0.7), radius: 18)
-                .position(x: min(size.width / 2, size.width - 156 - width / 2), y: size.height / 2)
-                .transition(.opacity)
+        if book, !expanded {
+            // The song book is the song machine's own screen, so it lives on the TV's tube.
+            onTube(rect) { songBook(rect.size) }
         }
     }
 
@@ -490,7 +480,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
     /// The song machine's front, live, laid exactly over the 3D machine while the camera is at the TV.
     @ViewBuilder
     private var machineOverlay: some View {
-        if let rect = model.machine, !model.videoExpanded, !model.bookOpen {
+        if let rect = model.machine, !model.videoExpanded {
             let size = SongMachineFront.size
             front()
                 .disabled(opening)
