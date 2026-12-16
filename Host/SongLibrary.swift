@@ -148,6 +148,12 @@ final class SongLibrary: ObservableObject {
         songs.first { $0.video == video }
     }
 
+    func song(for entry: KaraokeQueue.Entry) -> SavedSong? {
+        if let video = entry.video { return song(for: video) }
+        guard let id = entry.savedID else { return nil }
+        return songs.first { $0.phoneID == id }
+    }
+
     func song(for file: URL) -> SavedSong? {
         songs.first { $0.file.standardizedFileURL == file.standardizedFileURL }
     }
@@ -296,7 +302,8 @@ struct SongSidebar: View {
     /// A waiting song in a few words: downloading, then making its instrumental, then ready.
     private func karaokeStatus(_ entry: KaraokeQueue.Entry, song: SavedSong?) -> (text: String, ready: Bool) {
         guard let song else {
-            guard let item = downloader.download(for: entry.video) else { return ("Waiting to download", false) }
+            guard let video = entry.video else { return ("File unavailable", false) }
+            guard let item = downloader.download(for: video) else { return ("Waiting to download", false) }
             switch item.state {
             case .waiting, .starting: return ("Waiting to download", false)
             case .saving, .finishing: return ("Downloading · \(Int(item.progress * 100))%", false)
@@ -313,14 +320,15 @@ struct SongSidebar: View {
     }
 
     private func upNextRow(_ entry: KaraokeQueue.Entry, number: Int) -> some View {
-        let status = karaokeStatus(entry, song: library.song(for: entry.video))
+        let status = karaokeStatus(entry, song: library.song(for: entry))
+        let title = room.songTitle(entry) ?? ""
         return HStack(spacing: 8) {
             Text("\(number)")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Palette.muted)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
-                Text(entry.track.name).font(.system(size: 13)).lineLimit(1)
+                Text(title).font(.system(size: 13)).lineLimit(1)
                 Text(status.text)
                     .font(.system(size: 11))
                     .foregroundStyle(status.ready ? Palette.green : Palette.muted)
@@ -335,7 +343,7 @@ struct SongSidebar: View {
             .buttonStyle(.plain)
             .foregroundStyle(Palette.muted)
             .help("Take off Up next")
-            .accessibilityLabel("Remove \(entry.track.name) from Up next")
+            .accessibilityLabel("Remove \(title) from Up next")
         }
         .padding(.vertical, 5)
         .padding(.horizontal, 6)

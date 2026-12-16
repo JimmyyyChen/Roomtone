@@ -13,14 +13,21 @@ final class Tilt: ObservableObject {
     private let manager = CMMotionManager()
     private var rest: (roll: Double, pitch: Double)?
     private var running = false
+    var onCheersMotion: ((CMDeviceMotion) -> Void)?
 
     func start() {
         guard !running, manager.isDeviceMotionAvailable else { return }
         running = true
         manager.deviceMotionUpdateInterval = 1 / 30
         manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let attitude = motion?.attitude else { return }
-            MainActor.assumeIsolated { self?.update(roll: attitude.roll, pitch: attitude.pitch) }
+            guard let motion else { return }
+            MainActor.assumeIsolated {
+                if let onCheersMotion = self?.onCheersMotion {
+                    onCheersMotion(motion)
+                } else {
+                    self?.update(roll: motion.attitude.roll, pitch: motion.attitude.pitch)
+                }
+            }
         }
     }
 

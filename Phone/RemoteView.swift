@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import VisionKit
 
 /// The phone as the remote of the Mac's KTV song machine (點歌機), from the 2000s: a green screen on top,
@@ -12,9 +13,22 @@ struct RemoteView: View {
     let flip: () -> Void
 
     @StateObject private var search = YouTubeSearch()
+    /// This friend's own Apple Music and Spotify songs.
+    @ObservedObject private var music = PhoneMusic.shared
     @FocusState private var field: Field?
     @State private var showingScanner = false
+    /// The line just tapped, lit for a moment so you can see the tap landed.
+    @State private var tappedRow: String?
+    /// The 歌詞 key was held down to open 歌詞對時, so letting go doesn't also switch the lyrics.
+    @State private var lyricsHeld = false
     @State private var scanError: String?
+    @State private var pendingAddition: PendingAddition?
+
+    private struct PendingAddition {
+        let video: YouTubeVideo?
+        let savedID: String?
+        let title: String
+    }
     @Environment(\.openURL) private var openURL
 
     private enum Field { case search, code }
@@ -26,6 +40,18 @@ struct RemoteView: View {
             if paired { remote } else { pairing }
         }
         .background(RoomBokeh())
+        .toolbar {
+            // A plain way to put the keyboard away, since it covers the remote's keys.
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button {
+                    field = nil
+                } label: {
+                    Label(tr("收起鍵盤", "Hide keyboard"), systemImage: "keyboard.chevron.compact.down")
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+        }
         .sheet(isPresented: $showingScanner) { scanner }
         .onChange(of: paired) { _, linked in
             field = nil
@@ -34,7 +60,14 @@ struct RemoteView: View {
             model.page = nil
             model.selection = 0
             model.mode = .search
-            if linked { model.codeText = "" }
+            if linked { model.codeText = "" } else { pendingAddition = nil }
+        }
+        .onChange(of: client.songEditPending) { _, pending in
+            guard !pending, let addition = pendingAddition else { return }
+            pendingAddition = nil
+            let status = queuePosition(video: addition.video, savedID: addition.savedID)
+                ?? tr("未能加入待播", "Couldn’t add to the queue")
+            model.show(.text(status, addition.title))
         }
     }
 
@@ -127,9 +160,8 @@ struct RemoteView: View {
                 .frame(maxHeight: .infinity)
                 .padding(.top, 2)
             deviceKeys.padding(.top, 14)
-            navigation.padding(.top, 14)
-            rockers.padding(.top, 12)
-            colorKeys.padding(.top, 12).padding(.bottom, 8)
+            playbackKeys.padding(.top, 12)
+            auxiliaryKeys.padding(.vertical, 12)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 4)
@@ -161,6 +193,7 @@ struct RemoteView: View {
                                                     startPoint: .top, endPoint: .bottom))
                 RainbowStripe().padding(.leading, 2)
                 Spacer()
+                if paired { leaveKey }
                 LanguageSwitch()
             }
             IRLight(on: model.sending).allowsHitTesting(false)
@@ -179,10 +212,14 @@ struct RemoteView: View {
             VStack(alignment: .leading, spacing: 0) {
                 statusLine
                 Rectangle().fill(ink.opacity(0.55)).frame(height: 1).padding(.vertical, 4)
-                pageView(page)
+                if model.lyricsTiming, model.mode == .player, model.choosing == nil, !model.confirmLeave {
+                    LyricsTimingScreen(client: client)
+                } else {
+                    pageView(page)
+                }
                 if paired {
                     Rectangle().fill(RemoteColor.ink.opacity(0.55)).frame(height: 1).padding(.top, 4)
-                    Ticker(text: tickerText).frame(height: 19)
+                    queueReadout.padding(.top, 5)
                 }
             }
             .padding(.horizontal, 9)
@@ -230,23 +267,52 @@ struct RemoteView: View {
         .font(RemoteFont.lcd(11, .bold))
     }
 
-    /// What the ticker says: the song being sung and the next one, or a welcome.
-    private var tickerText: String {
-        guard let queue = client.songs else { return "" }
-        var parts: [String] = []
-        if let current = queue.current { parts.append(tr("♪ 正在唱 · ", "♪ Now playing · ") + current.track.name) }
-        if let next = queue.upcoming.first { parts.append(tr("下一首 · ", "Next · ") + next.track.name) }
-        if parts.isEmpty { return tr("♪ 歡迎光臨，請點歌 ♪", "♪ Welcome to Roomtone · Pick a song ♪") }
-        return parts.joined(separator: "   ★   ") + tr("   ★   歡唱愉快 ♪", "   ★   Roomtone ♪")
+    private var queueReadout: some View {
+        let queue = client.songs
+        let current = client.player?.title ?? queue?.current.map(songTitle)
+        let nextEntry = queue?.upcoming.first
+        return VStack(spacing: 3) {
+            readoutLine(tr("正在唱", "NOW"), title: current ?? tr("請點歌", "Pick a song"))
+            HStack(spacing: 6) {
+                readoutLine(tr("下一首", "NEXT"), title: nextEntry.map(songTitle) ?? tr("待播清單是空的", "Queue empty"))
+                if let nextEntry {
+                    Button { next(expected: nextEntry.id) } label: {
+                        Label(current == nil ? tr("播放", "Play") : tr("切歌", "Skip"),
+                              systemImage: current == nil ? "play.fill" : "forward.end.fill")
+                            .font(RemoteFont.lcd(11, .bold))
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 32)
+                            .foregroundStyle(RemoteColor.lcdTop)
+                            .background(RemoteColor.ink, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(songTitle(nextEntry))
+                    .disabled(client.songEditPending)
+                }
+            }
+        }
+    }
+
+    private func readoutLine(_ label: String, title: String) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(RemoteFont.lcd(10, .heavy)).frame(width: 44, alignment: .leading)
+            Text(title).font(RemoteFont.lcd(12, .bold)).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func songTitle(_ entry: KaraokeQueue.Entry) -> String {
+        entry.title(in: client.library ?? [])
     }
 
     private var modeName: String {
         if model.confirmLeave { return tr("離開", "Leave") }
         switch model.mode {
-        case .search: return tr("搜尋", "Search")
-        case .songs: return tr("點歌", "Songs")
+        case .search: return tr("點歌", "Songs")
         case .upNext: return tr("待播", "Queue")
         case .sound: return tr("音效", "Sound")
+        case .player: return tr("播放", "Playback")
         }
     }
 
@@ -256,12 +322,22 @@ struct RemoteView: View {
         let id: String
         var text: String
         var right = ""
+        /// A second, smaller line: the channel, or where the song comes from.
+        var detail: String?
+        /// Shows the video's picture beside the line.
+        var thumb: YouTubeVideo?
         var action: (() -> Void)?
+        var addToQueue: (() -> Void)?
+        /// For a level or setting: tap − or + on the line (or press ◀ ▶) to change it.
+        var adjust: ((Int) -> Void)?
     }
 
     private struct Page {
         var title = ""
         var right = ""
+        /// A bigger picture of the song under the title, on the page that asks what to do with it.
+        var thumb: YouTubeVideo?
+        var subtitle: String?
         var field: Field?
         var rows: [Row] = []
         var notes: [String] = []
@@ -275,29 +351,61 @@ struct RemoteView: View {
         }
         if let choice = model.choosing { return choicePage(choice) }
         switch model.mode {
-        case .search: return searchPage()
-        case .songs: return songBookPage()
+        case .search: return model.page.map(songBookPage) ?? songsPage()
         case .upNext: return upNextPage()
         case .sound: return soundPage()
+        case .player: return playerPage()
         }
     }
 
-    private func searchPage() -> Page {
-        var page = Page(title: tr("搜尋歌曲", "Search songs"), field: .search)
+    /// 點歌: one page to find a song. Type to search My songs, the catalog and YouTube at once;
+    /// with nothing typed, the song book is right below the search line.
+    private func songsPage() -> Page {
+        var page = Page(title: tr("點歌", "Pick a song"), field: .search)
         let text = model.searchText
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            page.notes = [tr("輸入歌名、歌手或歌號來點歌。", "Enter a song, artist or song number."), tr("按「麥克風」，再點開關就能唱。", "Tap Mic, then tap the switch to sing.")]
+            if let library = client.library, !library.isEmpty {
+                page.rows.append(contentsOf: library.prefix(3).map(savedRow))
+                page.rows.append(Row(id: "mac", text: tr("▣ 我的歌曲", "▣ My songs"), right: "\(library.count) ▸",
+                                     action: { model.page = RemoteModel.macPage }))
+            }
+            // Your own Apple Music and Spotify, on this phone. Picking a song searches YouTube for its MV.
+            page.rows.append(Row(id: "my-a", text: tr("♥ 我的 Apple Music", "♥ My Apple Music"),
+                                 right: music.appleConnected ? "\(music.apple.count) ▸" : tr("連接 ▸", "Connect ▸"),
+                                 action: { model.page = Self.myMusicPage(.appleMusic) }))
+            if client.spotifyClientID != nil || music.spotifyLinked {
+                page.rows.append(Row(id: "my-s", text: tr("♥ 我的 Spotify", "♥ My Spotify"),
+                                     right: music.spotifyLinked ? "\(music.spotify.count) ▸" : tr("連接 ▸", "Connect ▸"),
+                                     action: { model.page = Self.myMusicPage(.spotify) }))
+            }
+            // The favorites of whoever runs the room, from the Mac.
+            for (source, name) in [(FavoriteSong.Source.appleMusic, "Apple Music"), (.spotify, "Spotify")] {
+                let count = (client.favorites ?? []).filter { $0.source == source }.count
+                if count > 0 {
+                    page.rows.append(Row(id: "fav-" + source.rawValue, text: "▣ Mac · " + name, right: "\(count) ▸",
+                                         action: { model.page = Self.favoritesPage(source) }))
+                }
+            }
+            if !history.songs.isEmpty {
+                page.rows.append(Row(id: "recent", text: tr("★ 最近唱過", "★ Recent"), right: "\(history.recent.count) ▸",
+                                     action: { model.page = RemoteModel.recentPage }))
+            }
+            for singer in history.singers {
+                page.rows.append(Row(id: "s-" + singer.name, text: "♪ " + singer.name, right: "\(singer.count) ▸",
+                                     action: { model.page = singer.name }))
+            }
+            page.notes = [tr("點上面的搜尋列，輸入歌名、歌手或歌號，也能貼 YouTube 連結。",
+                             "Tap the search line to type a song, artist or number, or paste a YouTube link.")]
+            if page.rows.isEmpty {
+                page.notes.append(tr("想唱歌就按中間的「麥克風」。", "To sing, tap the big MIC key."))
+            }
             return page
         }
         if SongNumber.isNumber(trimmed) {
             // A 歌號 from the TV or the song book.
             if let song = client.library?.first(where: { $0.number == trimmed }) {
-                page.rows = [Row(id: "n-" + song.id, text: song.number + " " + song.title,
-                                 right: song.backing ? tr("伴唱", "KTV") : "",
-                                 action: { model.press(); field = nil
-                                           model.choosing = .init(title: song.title, channel: nil,
-                                                                  video: song.video, savedID: song.id) })]
+                page.rows = [savedRow(song)]
             } else {
                 page.notes = [tr("查無此歌號", "No song with that number")]
             }
@@ -305,47 +413,122 @@ struct RemoteView: View {
         }
         if let video = YouTubeVideo(link: text) {
             let track = KaraokeTrack(video: video)
-            page.rows = [Row(id: "link", text: track.name, right: queued(video) ? "✓" : "",
-                             action: { choose(video, title: track.name, channel: track.artist) })]
+            page.rows = [videoRow("link", video: video, title: track.name, channel: track.artist,
+                                  detail: tr("YouTube 連結", "YouTube link"))]
             return page
         }
-        for track in KaraokeTrack.search(text) {
-            page.rows.append(Row(id: "c-" + track.id, text: track.name, right: queued(track.video) ? "✓" : (track.artist ?? ""),
-                                 action: { choose(track.video, title: track.name, channel: track.artist) }))
+        // Songs on the Mac first, since they play at once with karaoke; then the catalog and YouTube.
+        var seen = Set<String>()
+        let lower = trimmed.lowercased()
+        for song in (client.library ?? []).filter({ $0.title.lowercased().contains(lower) }).prefix(8) {
+            page.rows.append(savedRow(song))
+            if let video = song.video { seen.insert(video.id) }
+        }
+        for track in KaraokeTrack.search(text) where seen.insert(track.video.id).inserted {
+            page.rows.append(videoRow("c-" + track.id, video: track.video, title: track.name, channel: track.artist))
         }
         if search.hasKey {
             if search.shows(text) {
                 if search.searching {
-                    page.notes.append(tr("搜尋中…", "Searching…"))
+                    page.notes.append(tr("搜尋 YouTube 中…", "Searching YouTube…"))
                 } else if let failure = search.failure {
                     page.notes.append(Self.message(failure))
                 } else if search.results.isEmpty {
-                    page.notes.append(tr("找不到影片，換個字試試。", "No videos found. Try another search."))
+                    page.notes.append(tr("YouTube 找不到影片，換個字試試。", "No videos found. Try another search."))
                 }
-                for result in search.results {
-                    page.rows.append(Row(id: "y-" + result.id, text: result.title, right: queued(result.video) ? "✓" : "",
-                                         action: { choose(result.video, title: result.title, channel: result.channel) }))
+                for result in search.results where seen.insert(result.video.id).inserted {
+                    page.rows.append(videoRow("y-" + result.id, video: result.video, title: result.title, channel: result.channel))
                 }
             } else {
-                page.rows.append(Row(id: "search", text: tr("搜尋 YouTube ▸", "Search YouTube ▸"), action: { submitSearch() }))
+                page.rows.append(Row(id: "search", text: tr("🔍 搜尋 YouTube", "🔍 Search YouTube"), right: "▸",
+                                     action: { submitSearch() }))
             }
         }
         if let url = KaraokeTrack.searchURL(text) {
-            page.rows.append(Row(id: "open", text: tr("在 YouTube 開啟 ↗", "Open in YouTube ↗"), action: { openURL(url) }))
+            page.rows.append(Row(id: "open", text: tr("在 YouTube App 開啟 ↗", "Open in YouTube ↗"), action: { openURL(url) }))
         }
+        page.right = counter(page.rows)
         return page
     }
 
-    private func songBookPage() -> Page {
-        if model.page == RemoteModel.macPage {
+    /// A song saved on the Mac: its picture, 歌號, and whether it's ready to sing without the singer.
+    private func savedRow(_ song: LibrarySong) -> Row {
+        let ready = song.backing ? tr("伴唱可用", "karaoke ready") : tr("原唱", "with vocals")
+        let position = queuePosition(video: song.video, savedID: song.id)
+        return Row(id: "m-" + song.id, text: song.title, right: position ?? "",
+                   detail: song.number + " · " + ready, thumb: song.video,
+                   action: {
+                       field = nil
+                       model.choosing = .init(title: song.title, channel: nil, video: song.video, savedID: song.id)
+                   },
+                   addToQueue: position == nil ? { addSaved(song.id, title: song.title, video: song.video) } : nil)
+    }
+
+    private func videoRow(_ id: String, video: YouTubeVideo, title: String, channel: String?, detail: String? = nil) -> Row {
+        let position = queuePosition(video: video)
+        return Row(id: id, text: title, right: position ?? "", detail: detail ?? channel, thumb: video,
+                   action: { choose(video, title: title, channel: channel) },
+                   addToQueue: position == nil ? { add(video, title: title, channel: channel) } : nil)
+    }
+
+    private static func favoritesPage(_ source: FavoriteSong.Source) -> String { "\u{1}fav-" + source.rawValue }
+    private static func myMusicPage(_ source: FavoriteSong.Source) -> String { "\u{1}my-" + source.rawValue }
+
+    /// Your own Apple Music or Spotify songs: connect first, then tap a song to find its MV.
+    private func myMusicPage(_ source: FavoriteSong.Source) -> Page {
+        let apple = source == .appleMusic
+        var page = Page(title: "◀ ♥ " + (apple ? tr("我的 Apple Music", "My Apple Music") : tr("我的 Spotify", "My Spotify")))
+        let status = apple ? music.appleStatus : music.spotifyStatus
+        let connected = apple ? music.appleConnected : music.spotifyLinked
+        let songs = apple ? music.apple : music.spotify
+        if case .failed(let problem) = status { page.notes.append("⚠︎ " + problem) }
+        if status == .loading { page.notes.append(tr("載入中…", "Loading…")) }
+        if !connected || songs.isEmpty {
+            if apple {
+                page.rows.append(Row(id: "connect-a", text: tr("連接我的 Apple Music", "Connect Apple Music"), right: "▸",
+                                     action: { music.refreshApple() }))
+                page.notes.append(tr("會讀「喜好項目」和最常聽的歌。要包含 Apple Music 的歌，請在「音樂」打開「同步資料庫」。",
+                                     "Reads Favorite Songs and your most played songs. To include Apple Music songs, turn on Sync Library in Music."))
+            } else {
+                page.rows.append(Row(id: "connect-s", text: tr("用 Spotify 登入", "Sign in with Spotify"), right: "▸",
+                                     action: { music.setSpotifyClientID(client.spotifyClientID); music.connectSpotify() }))
+                page.notes.append(tr("房主要先把你的 Spotify 帳號 email 加進他的 Spotify App 名單（最多 5 人）。",
+                                     "The host must first add your Spotify email to their Spotify app's list (5 people at most)."))
+            }
+            return page
+        }
+        page.rows = songs.map { song in
+            Row(id: "f-" + song.id, text: song.title, right: "🔍", detail: song.artist, action: { findMV(song) })
+        }
+        page.right = counter(page.rows)
+        page.rows.append(Row(id: "refresh", text: tr("↻ 重新整理", "↻ Refresh"),
+                             action: { apple ? music.refreshApple() : music.refreshSpotify() }))
+        page.rows.append(Row(id: "disconnect", text: tr("中斷連接", "Disconnect"),
+                             action: { apple ? music.disconnectApple() : music.disconnectSpotify() }))
+        page.notes.insert(tr("點一首歌找它的 MV，再按 ＋ 加入待播。", "Tap a song to find its MV, then tap ＋ to queue it."), at: 0)
+        return page
+    }
+
+    /// A shelf of the song book: My songs, Apple Music or Spotify favorites, Recent, or one singer's songs.
+    private func songBookPage(_ open: String) -> Page {
+        if open == Self.myMusicPage(.appleMusic) { return myMusicPage(.appleMusic) }
+        if open == Self.myMusicPage(.spotify) { return myMusicPage(.spotify) }
+        for (source, name) in [(FavoriteSong.Source.appleMusic, "Apple Music"), (.spotify, "Spotify")]
+        where open == Self.favoritesPage(source) {
+            var page = Page(title: "◀ ▣ Mac · " + name)
+            page.rows = (client.favorites ?? []).filter { $0.source == source }.map { song in
+                Row(id: "f-" + song.id, text: song.title, right: "🔍", detail: song.artist,
+                    action: { findMV(song) })
+            }
+            page.right = counter(page.rows)
+            page.notes = [page.rows.isEmpty ? tr("這裡還沒有歌。", "No songs here yet.")
+                                            : tr("點一首歌，找它的 MV。", "Tap a song to find its MV.")]
+            return page
+        }
+        if open == RemoteModel.macPage {
             var page = Page(title: tr("◀ 我的歌曲", "◀ My songs"))
             let songs = client.library ?? []
-            page.rows = songs.map { song in
-                Row(id: "m-" + song.id, text: song.number + " " + song.title,
-                    right: song.video.map { queued($0) } == true ? "✓" : song.backing ? tr("伴唱", "KTV") : "",
-                    action: { model.press(); model.choosing = .init(title: song.title, channel: nil,
-                                                                     video: song.video, savedID: song.id) })
-            }
+            page.rows = songs.map(savedRow)
             page.right = counter(page.rows)
             if client.library == nil {
                 page.notes = [tr("正在載入 Mac 的歌曲…", "Loading songs from Mac…")]
@@ -354,35 +537,14 @@ struct RemoteView: View {
             }
             return page
         }
-        if let open = model.page {
-            let recent = open == RemoteModel.recentPage
-            let songs = recent ? history.recent : history.songs(by: open)
-            var page = Page(title: "◀ " + (recent ? tr("最近", "Recent") : open))
-            page.rows = songs.map { song in
-                Row(id: song.id, text: song.title, right: queued(song.video) ? "✓" : "",
-                    action: { choose(song.video, title: song.title, channel: nil) })
-            }
-            page.right = counter(page.rows)
-            if songs.isEmpty { page.notes = [tr("這裡還沒有歌。", "No songs here yet.")] }
-            return page
-        }
-        var page = Page(title: tr("點歌本", "Song book"))
-        if let library = client.library {
-            page.rows.append(Row(id: "mac", text: tr("▣ 我的歌曲", "▣ My songs"), right: "\(library.count)",
-                                 action: { model.page = RemoteModel.macPage }))
-        }
-        if !history.songs.isEmpty {
-            page.rows.append(Row(id: "recent", text: tr("★ 最近", "★ Recent"), right: "\(history.recent.count)",
-                                 action: { model.page = RemoteModel.recentPage }))
-        }
-        for singer in history.singers {
-            page.rows.append(Row(id: "s-" + singer.name, text: singer.name, right: "\(singer.count)",
-                                 action: { model.page = singer.name }))
+        let recent = open == RemoteModel.recentPage
+        let songs = recent ? history.recent : history.songs(by: open)
+        var page = Page(title: "◀ " + (recent ? tr("最近唱過", "Recent") : open))
+        page.rows = songs.map { song in
+            videoRow(song.id, video: song.video, title: song.title, channel: nil)
         }
         page.right = counter(page.rows)
-        if page.rows.isEmpty {
-            page.notes = [tr("唱過的歌會在這裡。", "Your songs will appear here.")]
-        }
+        if songs.isEmpty { page.notes = [tr("這裡還沒有歌。", "No songs here yet.")] }
         return page
     }
 
@@ -390,15 +552,16 @@ struct RemoteView: View {
         var page = Page(title: tr("待播清單", "Queue"))
         guard let queue = client.songs else { return page }
         if let current = queue.current {
-            page.rows.append(Row(id: "now", text: "▶ " + current.track.name, right: tr("現在", "NOW")))
+            page.rows.append(Row(id: "now", text: songTitle(current), right: tr("現在", "NOW"),
+                                 detail: tr("▶ 正在唱", "▶ Now singing"), thumb: current.video))
         }
         for (index, entry) in queue.upcoming.enumerated() {
-            var row = Row(id: entry.id.uuidString, text: "\(index + 1). " + entry.track.name)
-            if index == 0 {
-                row.right = queue.current == nil ? tr("播放", "PLAY") : tr("下一首", "NEXT")
-                row.action = { next() }
-            }
-            page.rows.append(row)
+            let right = index == 0 ? (queue.current == nil ? tr("播放", "PLAY") : tr("下一首", "NEXT")) : "▸"
+            page.rows.append(Row(id: entry.id.uuidString, text: songTitle(entry), right: right,
+                                 detail: tr("第 \(index + 1) 首", "No. \(index + 1)"), thumb: entry.video,
+                                 action: { model.press()
+                                           model.choosing = .init(title: songTitle(entry), channel: nil, video: entry.video,
+                                                                  savedID: nil, entry: entry.id, place: index) }))
         }
         page.right = "\(queue.upcoming.count)"
         if queue.upcoming.isEmpty {
@@ -409,15 +572,75 @@ struct RemoteView: View {
 
     /// A picked song: 點播 puts it in line, 插播 sings it now.
     private func choicePage(_ choice: RemoteModel.Choice) -> Page {
-        var page = Page(title: "◀ " + choice.title)
-        if let video = choice.video {
-            page.rows.append(queued(video)
-                ? Row(id: "add", text: tr("加入待播", "Add to queue"), right: "✓")
-                : Row(id: "add", text: tr("加入待播", "Add to queue"), action: { add(video, title: choice.title, channel: choice.channel) }))
+        var page = Page(title: "◀ " + choice.title, thumb: choice.video, subtitle: choice.channel)
+        if let entry = choice.entry {
+            // A song already waiting in line.
+            let place = client.songs?.upcoming.firstIndex(where: { $0.id == entry })
+            if place == 0 {
+                let first = client.songs?.current == nil
+                page.rows.append(Row(id: "now", text: first ? tr("開始播放", "Play") : tr("切歌，現在唱", "Skip to it now"),
+                                     right: "▶", action: { model.choosing = nil; next(expected: entry) }))
+            } else if place != nil {
+                page.rows.append(Row(id: "front", text: tr("插播（下一首唱）", "Play next"), right: "⇡",
+                                     action: { send(.moveToFront(entry), tr("已插播 ⇡", "Moved up ⇡"), choice.title) }))
+            }
+            page.rows.append(Row(id: "remove", text: tr("刪除", "Remove"), right: "✕",
+                                 action: { send(.remove(entry), tr("已刪除", "Removed"), choice.title) }))
+            return page
+        }
+        let position = queuePosition(video: choice.video, savedID: choice.savedID)
+        if position == nil {
+            if let id = choice.savedID {
+                page.rows.append(Row(id: "add", text: tr("加入待播", "Add to queue"),
+                                     action: { addSaved(id, title: choice.title, video: choice.video) }))
+                page.rows.append(Row(id: "next", text: tr("插播（下一首唱）", "Play next"), right: "⇡",
+                                     action: { send(.addSavedNext(id), tr("已插播 ⇡", "Plays next ⇡"), choice.title) }))
+            } else if let video = choice.video {
+                page.rows.append(Row(id: "add", text: tr("加入待播", "Add to queue"),
+                                     action: { add(video, title: choice.title, channel: choice.channel) }))
+                page.rows.append(Row(id: "next", text: tr("插播（下一首唱）", "Play next"), right: "⇡",
+                                     action: { addNext(video, title: choice.title, channel: choice.channel) }))
+            }
+        } else {
+            page.rows.append(Row(id: "add", text: position ?? ""))
         }
         page.rows.append(Row(id: "now", text: tr("立即播放", "Play now"), right: "▶", action: { playNow(choice) }))
-        page.notes = choice.video == nil ? [tr("立即在 Mac 上播放。", "Plays immediately on the Mac.")]
-                                         : [tr("立即播放會取代現在的歌曲。", "Play now replaces the current song.")]
+        page.notes = [tr("立即播放會取代現在的歌曲。", "Play now replaces the current song.")]
+        return page
+    }
+
+    /// The song on stage: pause, seek, key, vocals, lyrics and the big video, without walking to the Mac.
+    /// 更多 (⋯): what has no key of its own on the remote. Pause, lyrics, 原唱/伴唱 and skip are keys outside.
+    private func playerPage() -> Page {
+        guard let state = client.player, let title = state.title else {
+            var page = Page(title: tr("更多", "More"))
+            page.notes = [paired ? tr("現在沒有在播歌。", "Nothing is playing.") : tr("未連線", "Not connected")]
+            return page
+        }
+        var page = Page(title: title)
+        if state.saved {
+            page.right = PlayerState.time(state.position) + "/" + PlayerState.time(state.duration)
+            page.rows.append(Row(id: "seek", text: tr("倒退/快轉", "Rewind/FF"), right: tr("10秒", "10 s"),
+                                 action: { control(.forward10) },
+                                 adjust: { control($0 < 0 ? .back10 : .forward10) }))
+            page.rows.append(Row(id: "replay", text: tr("重唱", "Start over"), right: "⟲", action: { control(.replay) }))
+            page.rows.append(Row(id: "key", text: tr("音調", "Key"),
+                                 right: state.semitones == 0 ? tr("原調", "0") : String(format: "%+d", state.semitones),
+                                 action: { control(.keyReset) },
+                                 adjust: { control($0 < 0 ? .keyDown : .keyUp) }))
+            if state.lyricsAvailable {
+                page.rows.append(Row(id: "ltime", text: tr("歌詞對時", "Line up lyrics"),
+                                     right: abs(state.lyricsOffset) < 0.05 ? "▸" : LyricsLines.label(state.lyricsOffset) + " ▸",
+                                     action: openLyricsTiming))
+                page.rows.append(Row(id: "lsize", text: tr("歌詞大小", "Lyrics size"),
+                                     right: "\(Int((state.lyricsSize * 100).rounded()))%", action: { control(.lyricsBigger) },
+                                     adjust: { control($0 < 0 ? .lyricsSmaller : .lyricsBigger) }))
+            }
+        }
+        page.rows.append(Row(id: "big", text: state.bigVideo ? tr("回到電視", "Back to TV") : tr("全螢幕播放", "Fill the screen"),
+                             right: "⛶", action: { control(.bigVideo) }))
+        page.notes = state.saved ? [tr("點一下就能用，按 − ＋ 調整", "Tap a line to use it. Tap − or + to change.")]
+                                 : [tr("YouTube 直播只能切歌或全螢幕。", "YouTube streams can only skip or fill the screen.")]
         return page
     }
 
@@ -425,14 +648,23 @@ struct RemoteView: View {
         let mixer = client.mixer ?? MixerLevels()
         var page = Page(title: tr("音效", "Voice settings"))
         page.rows = [
-            Row(id: "sound", text: tr("音場", "Preset"), right: mixer.sound.title, action: { cycleSound() }),
+            Row(id: "music", text: tr("音樂", "Music"), right: Self.levelText(.music, mixer.level(.music)),
+                adjust: { change(.music, by: 0.05 * Double($0)) }),
+            Row(id: "mic", text: tr("麥克風", "Mic"), right: Self.levelText(.mic, mixer.level(.mic)),
+                adjust: { change(.mic, by: 0.05 * Double($0)) }),
+            Row(id: "echo", text: tr("迴音", "Echo"), right: Self.levelText(.echo, mixer.level(.echo)),
+                action: { change(.echo, by: 0.05) }, adjust: { change(.echo, by: 0.05 * Double($0)) }),
+            Row(id: "reverb", text: tr("殘響", "Reverb"), right: Self.levelText(.reverb, mixer.level(.reverb)),
+                action: { change(.reverb, by: 0.05) }, adjust: { change(.reverb, by: 0.05 * Double($0)) }),
+            Row(id: "sound", text: tr("音場", "Preset"), right: mixer.sound.title, action: { cycleSound() },
+                adjust: { cycleSound(by: $0) }),
             Row(id: "effect", text: tr("效果強度", "Effect"), right: Self.levelText(.effect, mixer.level(.effect)),
-                action: { change(.effect, by: 0.05) }),
+                action: { change(.effect, by: 0.05) }, adjust: { change(.effect, by: 0.05 * Double($0)) }),
             Row(id: "clean", text: tr("降噪", "Cleanup"), right: Self.levelText(.noiseReduction, mixer.level(.noiseReduction)),
-                action: { change(.noiseReduction, by: 0.05) }),
-            Row(id: "mute", text: tr("麥克風靜音", "Mute mic"), right: mixer.muted ? tr("開", "ON") : tr("關", "OFF"), action: { toggleMute() }),
+                action: { change(.noiseReduction, by: 0.05) }, adjust: { change(.noiseReduction, by: 0.05 * Double($0)) }),
+            Row(id: "mute", text: tr("Mac 人聲靜音", "Mute voice on Mac"), right: mixer.muted ? tr("開", "ON") : tr("關", "OFF"), action: { toggleMute() }),
         ]
-        page.notes = [tr("按 ◀ ▶ 調整", "Use ◀ ▶ to adjust")]
+        page.notes = [tr("按 − ＋ 調整", "Tap − or + to change")]
         return page
     }
 
@@ -450,27 +682,39 @@ struct RemoteView: View {
     }
 
     private func pageView(_ page: Page) -> some View {
-        let selected = picked(page.rows)
-        return VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(page.title).lineLimit(1)
                 Spacer(minLength: 4)
                 Text(page.right)
             }
             .font(RemoteFont.lcd(13, .heavy))
+            if let thumb = page.thumb {
+                HStack(alignment: .top, spacing: 8) {
+                    VideoThumb(video: thumb, width: 112)
+                    if let subtitle = page.subtitle {
+                        Text(subtitle).font(RemoteFont.lcd(12, .medium)).lineLimit(3)
+                    }
+                }
+                .padding(.vertical, 3)
+            }
             if page.field == .search { searchLine }
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(page.rows.enumerated()), id: \.element.id) { index, row in
-                            rowView(row, selected: index == selected)
-                                .id(row.id)
-                                .onTapGesture {
-                                    guard let action = row.action else { return }
-                                    model.selection = index
-                                    model.press()
-                                    action()
+                            rowView(row, selected: tappedRow == row.id) {
+                                guard let action = row.action else { return }
+                                model.selection = index
+                                model.press()
+                                KeyFeel.key()
+                                tappedRow = row.id
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                    if tappedRow == row.id { tappedRow = nil }
                                 }
+                                action()
+                            }
+                            .id(row.id)
                         }
                         ForEach(page.notes, id: \.self) { note in
                             Text(note)
@@ -481,38 +725,81 @@ struct RemoteView: View {
                         }
                     }
                 }
-                .onChange(of: selected) { _, index in
-                    guard let index, page.rows.indices.contains(index) else { return }
-                    withAnimation(.linear(duration: 0.1)) { proxy.scrollTo(page.rows[index].id) }
-                }
             }
         }
     }
 
-    private func rowView(_ row: Row, selected: Bool) -> some View {
+    private func rowView(_ row: Row, selected: Bool, open: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
-            Text(row.text).lineLimit(1)
-            Spacer(minLength: 4)
-            if !row.right.isEmpty {
-                Text(row.right).lineLimit(1).layoutPriority(1)
+            if row.action != nil {
+                Button(action: open) { rowTitle(row) }.buttonStyle(.plain)
+            } else {
+                rowTitle(row)
+            }
+            if let add = row.addToQueue {
+                Button(action: add) {
+                    Text(tr("加入待播", "Add to queue"))
+                        .font(RemoteFont.lcd(11, .heavy))
+                        .padding(.horizontal, 7)
+                        .frame(minHeight: 38)
+                        .foregroundStyle(RemoteColor.lcdTop)
+                        .background(RemoteColor.ink, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .opacity(client.songEditPending ? 0.55 : 1)
+                .disabled(client.songEditPending)
+                .accessibilityHint(row.text)
+            } else if let adjust = row.adjust {
+                stepButton("−") { model.press(); adjust(-1) }
+                Text(row.right).lineLimit(1).layoutPriority(1).frame(minWidth: 44)
+                stepButton("+") { model.press(); adjust(1) }
+            } else if !row.right.isEmpty {
+                Text(row.right).font(RemoteFont.lcd(11, .heavy)).lineLimit(1).layoutPriority(1)
             }
         }
         .font(RemoteFont.lcd(15, .semibold))
-        .opacity(row.action == nil && !selected ? 0.7 : 1)
         .foregroundStyle(selected ? (model.lit ? RemoteColor.lcdTop : RemoteColor.lcdOffTop) : RemoteColor.ink)
         .padding(.horizontal, 4)
+        .padding(.vertical, 3)
         .frame(minHeight: 36)
         .background(selected ? RemoteColor.ink : .clear)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(RemoteColor.ink.opacity(0.18)).frame(height: 1)
+        }
+    }
+
+    private func rowTitle(_ row: Row) -> some View {
+        HStack(spacing: 7) {
+            if let thumb = row.thumb { VideoThumb(video: thumb, width: 52) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.text).lineLimit(row.thumb == nil ? 1 : 2)
+                    .font(RemoteFont.lcd(row.thumb == nil ? 15 : 13, .semibold))
+                if let detail = row.detail {
+                    Text(detail).font(RemoteFont.lcd(10.5, .medium)).opacity(0.78).lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(row.action == nil ? [] : .isButton)
+    }
+
+    private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Text(symbol)
+            .font(RemoteFont.lcd(17, .heavy))
+            .frame(width: 30, height: 26)
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(lineWidth: 1.2))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(symbol == "+" ? tr("增加", "More") : tr("減少", "Less"))
     }
 
     private var searchLine: some View {
         HStack(spacing: 5) {
             Text("▸")
             TextField("", text: $model.searchText,
-                      prompt: Text(tr("歌名、歌手或連結", "Song, artist or link")).foregroundStyle(RemoteColor.ink.opacity(0.38)))
+                      prompt: Text(tr("搜尋歌名、歌手、歌號", "Search song, artist, number")).foregroundStyle(RemoteColor.ink.opacity(0.38)))
                 .focused($field, equals: .search)
                 .textFieldStyle(.plain)
                 .textInputAutocapitalization(.never)
@@ -521,6 +808,18 @@ struct RemoteView: View {
                 .onSubmit { submitSearch() }
                 .onChange(of: model.searchText) { _, _ in model.selection = 0 }
                 .accessibilityLabel(tr("搜尋歌曲", "Search songs"))
+            if !model.searchText.isEmpty {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 17))
+                    .opacity(0.7)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.press(); model.searchText = ""; model.page = nil }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(tr("清除", "Clear"))
+            } else {
+                Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .bold)).opacity(0.55)
+            }
         }
         .font(RemoteFont.lcd(15, .semibold))
         .tint(RemoteColor.ink)
@@ -552,7 +851,9 @@ struct RemoteView: View {
                     }
                 case .text(let title, let detail):
                     Text(title).font(RemoteFont.lcd(17, .heavy)).lineLimit(1)
-                    if let detail { Text(detail).font(RemoteFont.lcd(13, .semibold)).lineLimit(1) }
+                    if let detail {
+                        Text(detail).font(RemoteFont.lcd(13, .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -568,15 +869,52 @@ struct RemoteView: View {
     // MARK: - Keys
 
     private var deviceKeys: some View {
-        HStack(spacing: 12) {
-            deviceKey("SEARCH", "搜尋", icon: "magnifyingglass", on: model.mode == .search, lamp: RemoteColor.amber) { setMode(.search) }
-            deviceKey("SONGS", "點歌", icon: "book.closed.fill", on: model.mode == .songs, lamp: RemoteColor.pinkLamp) { setMode(.songs) }
-            deviceKey("QUEUE", "待播", icon: "list.bullet", on: model.mode == .upNext, lamp: RemoteColor.cyanLamp) { setMode(.upNext) }
-            deviceKey("MIC", "麥克風", icon: "mic.fill", on: client.state == .live, lamp: RemoteColor.led) {
+        HStack(spacing: 9) {
+            deviceKey("Songs", "點歌", icon: "magnifyingglass", on: model.mode == .search, lamp: RemoteColor.amber) { setMode(.search) }
+            deviceKey("Queue", "待播", icon: "list.bullet", on: model.mode == .upNext, lamp: RemoteColor.amber) { setMode(.upNext) }
+            deviceKey("Playback", "播放", icon: "play.rectangle", on: model.mode == .player, lamp: RemoteColor.amber) { setMode(.player) }
+            deviceKey("Sound", "音效", icon: "slider.vertical.3", on: model.mode == .sound, lamp: RemoteColor.amber) { setMode(.sound) }
+        }
+    }
+
+    /// The MIC key is the biggest key, in the middle: a deep red round key in a chrome ring, with an ON AIR light.
+    /// One tap turns the mic on and turns the phone into the mic; on and off are on the mic itself.
+    private var micKey: some View {
+        let live = client.state == .live
+        let macMuted = client.mixer?.muted == true
+        let side: CGFloat = 66
+        let status = macMuted ? tr("Mac 已靜音", "Mac muted")
+            : live ? tr("收音中", "On air") : tr("未開麥", "Mic off")
+        return VStack(spacing: 7) {
+            Label(status, systemImage: "circle.fill")
+                .font(RemoteFont.print(12))
+                .foregroundStyle(macMuted ? RemoteColor.amber : live ? RemoteColor.led : RemoteColor.print)
+            Button {
                 model.press()
                 field = nil
+                guard paired else { return model.show(.text(tr("請先連上 Mac", "Pair with the Mac first"), nil)) }
+                if client.state == .ready { client.toggleMic() }
                 flip()
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: live ? "mic.fill" : "mic").font(.system(size: 22, weight: .bold))
+                    Text(tr("麥克風", "MIC")).font(RemoteFont.key(11)).lineLimit(1).minimumScaleFactor(0.8)
+                }
             }
+            .buttonStyle(RubberKey(color: live ? Color(red: 0.80, green: 0.24, blue: 0.20) : Color(red: 0.50, green: 0.16, blue: 0.16),
+                                   radius: side / 2, depth: 5))
+            .frame(width: side, height: side)
+            .background {
+                // A chrome ring, like the head of a KTV mic.
+                Circle()
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.8), Color(white: 0.42), .white.opacity(0.55)],
+                                                 startPoint: .top, endPoint: .bottom), lineWidth: 2.5)
+                    .padding(-5)
+                    .shadow(color: live ? RemoteColor.led.opacity(0.8) : .clear, radius: 10)
+            }
+            .accessibilityLabel(tr("麥克風", "Microphone"))
+            .accessibilityValue(status)
+            .accessibilityHint(tr("打開麥克風並切換到麥克風畫面", "Turns the mic on and shows the mic"))
         }
     }
 
@@ -589,8 +927,11 @@ struct RemoteView: View {
                 .shadow(color: on ? lamp : .clear, radius: 3)
             Button(action: action) {
                 HStack(spacing: 3) {
-                    Image(systemName: icon).font(.system(size: 9.5, weight: .heavy))
-                    Text(tr(chinese, name)).font(RemoteFont.key(12)).lineLimit(1).minimumScaleFactor(0.8)
+                    // A key with no words is the ⋯ (More) key, so its dots are bigger.
+                    Image(systemName: icon).font(.system(size: chinese.isEmpty ? 16 : 9.5, weight: .heavy))
+                    if !chinese.isEmpty {
+                        Text(tr(chinese, name)).font(RemoteFont.key(12)).lineLimit(1).minimumScaleFactor(0.8)
+                    }
                 }
             }
             .buttonStyle(RubberKey(radius: 13))
@@ -600,92 +941,147 @@ struct RemoteView: View {
         }
     }
 
-    private var navigation: some View {
-        HStack(alignment: .bottom, spacing: 0) {
-            smallKey("BACK", "返回") { back() }
-            Spacer(minLength: 0)
-            DPad(up: { move(-1) }, down: { move(1) }, left: { side(-1) }, right: { side(1) }, ok: { ok() })
-                .frame(width: 168, height: 168)
-            Spacer(minLength: 0)
-            smallKey("CLEAR", "清除") { model.searchText = ""; setMode(.search) }
+    private var playbackKeys: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            pauseKey
+            micKey.frame(maxWidth: .infinity)
+            lyricsKey
         }
-        .frame(height: 168)
+    }
+
+    private var auxiliaryKeys: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            smallKey("‹ Back", "‹ 返回") { back() }
+            Spacer(minLength: 0)
+            vocalsKey
+            Spacer(minLength: 0)
+            Button {
+                model.press()
+                field = nil
+                withAnimation(.easeOut(duration: 0.2)) { CheersCenter.shared.raising = true }
+            } label: {
+                Label(tr("乾杯", "Cheers"), systemImage: "mug.fill")
+                    .font(RemoteFont.key(12))
+            }
+            .buttonStyle(RubberKey(radius: 10))
+            .frame(width: 85, height: 34)
+        }
+        .padding(.top, 4)
+    }
+
+    /// 原唱/伴唱, like the key on a KTV remote. The lit word is what's heard now;
+    /// the small print above says whether karaoke is ready, being made, or can't be made.
+    private var vocalsKey: some View {
+        let state = client.player ?? PlayerState()
+        let singer = state.singerOn
+        let lamp = state.vocals == .karaoke ? RemoteColor.amber : state.vocals == .making ? RemoteColor.cyanLamp : Color.black.opacity(0.55)
+        let off = [.backing, .youtube, .unavailable, .none].contains(state.vocals)
+        return Button { vocals() } label: {
+            HStack(spacing: 6) {
+                Text(tr("原唱", "VOX")).opacity(singer ? 1 : 0.4)
+                Rectangle().frame(width: 1.2, height: 15).opacity(0.45)
+                Text(tr("伴唱", "KTV")).opacity(singer ? 0.4 : 1)
+            }
+            .font(RemoteFont.key(13))
+        }
+        .buttonStyle(RubberKey(radius: 13))
+        .frame(width: 92, height: 42)
+        .opacity(off ? 0.7 : 1)
+        .overlay(alignment: .top) {
+            HStack(spacing: 4) {
+                Circle().fill(lamp).frame(width: 5, height: 5).shadow(color: lamp, radius: state.vocals == .karaoke ? 3 : 0)
+                Text(state.vocalsCaption)
+                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(state.vocals == .karaoke ? RemoteColor.amber : RemoteColor.print.opacity(0.7))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .frame(width: 110)
+            .offset(y: -17)
+            .allowsHitTesting(false)
+        }
+        .accessibilityLabel(tr("原唱/伴唱", "Vocals or karaoke"))
+        .accessibilityValue(state.vocalsCaption)
+    }
+
+    /// A small key on the top of the remote to leave the room.
+    private var leaveKey: some View {
+        Button {
+            model.press()
+            field = nil
+            model.confirmLeave = true
+        } label: {
+            Image(systemName: "power").font(.system(size: 12, weight: .heavy))
+        }
+        .buttonStyle(RubberKey(color: RemoteColor.blue, radius: 14))
+        .frame(width: 30, height: 28)
+        .padding(.trailing, 8)
+        .accessibilityLabel(tr("離開包廂", "Leave the room"))
     }
 
     private func smallKey(_ name: String, _ chinese: String, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 4) {
-            Button(action: action) { Text(tr(chinese, name)).font(RemoteFont.key(12)) }
-                .buttonStyle(RubberKey(radius: 13))
-                .frame(width: 72, height: 42)
-                .accessibilityLabel(tr(chinese, name))
-        }
-    }
-
-    private var rockers: some View {
-        HStack(alignment: .top, spacing: 0) {
-            rocker(.music, "音樂", "MUSIC")
-            Spacer(minLength: 0)
-            rocker(.mic, "麥克風", "MIC")
-            Spacer(minLength: 0)
-            nextKey
-            Spacer(minLength: 0)
-            rocker(.echo, "迴音", "ECHO")
-            Spacer(minLength: 0)
-            rocker(.reverb, "殘響", "REVERB")
-        }
-    }
-
-    private func rocker(_ control: MixerControl, _ chinese: String, _ name: String) -> some View {
-        VStack(spacing: 4) {
-            Rocker(up: { change(control, by: 0.05) }, down: { change(control, by: -0.05) })
-                .frame(width: 46, height: 108)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(tr(chinese, name))
-                .accessibilityValue(Self.levelText(control, client.mixer?.level(control) ?? control.defaultLevel))
-                .accessibilityAdjustableAction { direction in
-                    change(control, by: direction == .increment ? 0.05 : -0.05)
-                }
-            Text(tr(chinese, name)).font(RemoteFont.print(11)).foregroundStyle(RemoteColor.print)
-            Text(Self.levelText(control, client.mixer?.level(control) ?? control.defaultLevel)).font(RemoteFont.lcd(12, .bold)).foregroundStyle(RemoteColor.print.opacity(0.75))
-        }
-    }
-
-    private var nextKey: some View {
-        let play = client.songs?.current == nil && client.songs?.upcoming.isEmpty == false
-        return VStack(spacing: 6) {
-            Button { next() } label: {
-                Image(systemName: play ? "play.fill" : "forward.end.fill")
-                    .font(.system(size: 22, weight: .bold))
-            }
-            .buttonStyle(RubberKey(color: RemoteColor.orange, radius: 37))
-            .frame(width: 74, height: 74)
-            .padding(.top, 14)
-            .accessibilityLabel(play ? tr("播放第一首", "Play first song") : tr("下一首", "Next song"))
-            Text(play ? tr("播放", "Play") : tr("切歌", "Skip")).font(RemoteFont.print(10.5)).foregroundStyle(RemoteColor.print)
-        }
-    }
-
-    private var colorKeys: some View {
-        HStack(spacing: 10) {
-            colorKey(client.mixer?.muted == true ? "UNMUTE" : "MUTE MIC", client.mixer?.muted == true ? "解除靜音" : "麥克風靜音", RemoteColor.red) { toggleMute() }
-            colorKey("SOUND", "音效", RemoteColor.green) { setMode(.sound) }
-            colorKey("LEAVE", "離開", RemoteColor.blue) {
-                model.press()
-                field = nil
-                if paired { model.confirmLeave = true }
-            }
-        }
-    }
-
-    private func colorKey(_ name: String, _ chinese: String, _ color: Color, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 4) {
-            Button(action: action) {
-                Text(tr(chinese, name)).font(RemoteFont.key(12))
-            }
-            .buttonStyle(RubberKey(color: color, radius: 10))
-            .frame(height: 42)
+        Button(action: action) { Text(tr(chinese, name)).font(RemoteFont.key(13)) }
+            .buttonStyle(RubberKey(radius: 13))
+            .frame(width: 85, height: 34)
             .accessibilityLabel(tr(chinese, name))
+    }
+
+    /// Pause and play the song on the Mac. Only saved songs can pause from here.
+    private var pauseKey: some View {
+        let state = client.player
+        let playing = state?.playing ?? false
+        return Button { control(.playPause) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 12, weight: .heavy))
+                Text(playing ? tr("暫停", "PAUSE") : tr("播放", "PLAY")).font(RemoteFont.key(13))
+            }
         }
+        .buttonStyle(RubberKey(color: RemoteColor.yellow, radius: 12))
+        .frame(width: 98, height: 44)
+        .opacity(state?.saved == true ? 1 : 0.55)
+        .disabled(state?.saved != true)
+        .accessibilityLabel(playing ? tr("暫停", "Pause") : tr("播放", "Play"))
+    }
+
+    /// Lyrics on and off, with a lamp that's lit while they show.
+    /// Opens 歌詞對時, where the lyrics can be dragged into line with the singing.
+    private func openLyricsTiming() {
+        model.press()
+        guard client.player?.saved == true, client.player?.lyricsAvailable == true else {
+            return model.show(.text(tr("這首沒有歌詞", "No lyrics for this song"), nil))
+        }
+        field = nil
+        model.choosing = nil
+        model.confirmLeave = false
+        model.mode = .player
+        model.lyricsTiming = true
+    }
+
+    private var lyricsKey: some View {
+        let state = client.player
+        let shown = state?.lyricsShown == true
+        return Button {
+            // A long press opens 歌詞對時 instead.
+            if lyricsHeld { lyricsHeld = false; return }
+            control(.lyrics)
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(shown ? RemoteColor.amber : Color.black.opacity(0.55)).frame(width: 6, height: 6)
+                    .shadow(color: shown ? RemoteColor.amber : .clear, radius: 3)
+                Text(tr("歌詞", "LYRICS")).font(RemoteFont.key(13))
+                Text(shown ? tr("開", "ON") : tr("關", "OFF")).font(RemoteFont.key(11)).opacity(0.75)
+            }
+        }
+        .buttonStyle(RubberKey(radius: 12))
+        .frame(width: 98, height: 44)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+            lyricsHeld = true
+            KeyFeel.switchClick()
+            openLyricsTiming()
+        })
+        .accessibilityAction(named: tr("歌詞對時", "Line up lyrics")) { openLyricsTiming() }
+        .opacity(state?.lyricsAvailable == true ? 1 : 0.55)
+        .accessibilityLabel(tr("歌詞", "Lyrics"))
+        .accessibilityValue(shown ? tr("開", "On") : tr("關", "Off"))
     }
 
     // MARK: - What the keys do
@@ -697,7 +1093,6 @@ struct RemoteView: View {
         model.choosing = nil
         model.page = nil
         model.mode = mode
-        if mode == .search { field = .search }
     }
 
     private func move(_ step: Int) {
@@ -720,12 +1115,22 @@ struct RemoteView: View {
         case .sound:
             switch page().rows[safe: picked(page().rows) ?? -1]?.id {
             case "sound": cycleSound(by: step)
+            case "echo": change(.echo, by: 0.05 * Double(step))
+            case "reverb": change(.reverb, by: 0.05 * Double(step))
             case "effect": change(.effect, by: 0.05 * Double(step))
             case "clean": change(.noiseReduction, by: 0.05 * Double(step))
             case "mute": toggleMute()
             default: break
             }
-        case .songs:
+        case .player:
+            switch page().rows[safe: picked(page().rows) ?? -1]?.id {
+            case "seek": control(step < 0 ? .back10 : .forward10)
+            case "key": control(step < 0 ? .keyDown : .keyUp)
+            case "lsize": control(step < 0 ? .lyricsSmaller : .lyricsBigger)
+            case "play", "vocals", "lyrics": ok()
+            default: break
+            }
+        case .search:
             if step < 0, model.page != nil { model.page = nil }
             else if step > 0 { ok() }
         default:
@@ -751,22 +1156,26 @@ struct RemoteView: View {
             model.confirmLeave = false
         } else if model.choosing != nil {
             model.choosing = nil
-        } else if model.mode == .songs, model.page != nil {
+        } else if model.mode == .search, model.page != nil {
             model.page = nil
         } else if model.mode == .search, !model.searchText.isEmpty {
             model.searchText = ""
+        } else if model.lyricsTiming {
+            model.lyricsTiming = false
         } else if model.mode != .search {
             model.mode = .search
         }
     }
 
-    private func next() {
+    private func next(expected: KaraokeQueue.Entry.ID) {
         model.press()
         guard let queue = client.songs else { return model.show(.text(tr("未連線", "Not connected"), nil)) }
-        guard let next = queue.upcoming.first else { return model.show(.text(tr("待播清單是空的", "Queue empty"), nil)) }
+        guard let next = queue.upcoming.first, next.id == expected else {
+            return model.show(.text(tr("下一首已更改", "The next song changed"), nil))
+        }
         guard !client.songEditPending else { return model.show(.text(tr("請稍等", "Please wait…"), nil)) }
         client.editSongs(.next(next.id))
-        model.show(.text(queue.current == nil ? tr("播放", "Playing") : tr("下一首", "Next"), next.track.name))
+        model.show(.text(queue.current == nil ? tr("播放", "Playing") : tr("下一首", "Next"), songTitle(next)))
     }
 
     private func change(_ control: MixerControl, by step: Double) {
@@ -797,13 +1206,83 @@ struct RemoteView: View {
     }
 
     private func add(_ video: YouTubeVideo, title: String, channel: String?) {
+        if enqueue(.add(video), addition: PendingAddition(video: video, savedID: nil, title: title)) {
+            history.note(video, title: title, channel: channel, bump: false)
+        }
+    }
+
+    private func addSaved(_ id: String, title: String, video: YouTubeVideo?) {
+        enqueue(.addSaved(id), addition: PendingAddition(video: video, savedID: id, title: title))
+    }
+
+    @discardableResult
+    private func enqueue(_ command: SongCommand, addition: PendingAddition) -> Bool {
+        model.press()
+        guard client.songs != nil, !client.songEditPending else { return false }
+        KeyFeel.key()
+        field = nil
+        model.choosing = nil
+        pendingAddition = addition
+        client.editSongs(command)
+        return true
+    }
+
+    /// 插播: a new song goes first in line.
+    private func addNext(_ video: YouTubeVideo, title: String, channel: String?) {
+        guard send(.addNext(video), tr("已插播 ⇡", "Plays next ⇡"), title) else { return }
+        history.note(video, title: title, channel: channel, bump: true)
+    }
+
+    /// Sends a song command and says so on the screen. False when it couldn't be sent.
+    @discardableResult
+    private func send(_ command: SongCommand, _ done: String, _ detail: String?) -> Bool {
+        model.press()
+        guard client.songs != nil else { model.show(.text(tr("未連線", "Not connected"), nil)); return false }
+        guard !client.songEditPending else { model.show(.text(tr("請稍等", "Please wait…"), nil)); return false }
+        client.editSongs(command)
+        model.choosing = nil
+        model.show(.text(done, detail))
+        return true
+    }
+
+    /// A key on the player page.
+    private func control(_ control: PlayerControl) {
         model.press()
         guard client.songs != nil else { return model.show(.text(tr("未連線", "Not connected"), nil)) }
-        guard !client.songEditPending else { return model.show(.text(tr("請稍等", "Please wait…"), nil)) }
-        client.editSongs(.add(video))
-        history.note(video, title: title, channel: channel, bump: true)
-        model.choosing = nil
-        model.show(.text(tr("已加入待播 ♪", "Added to queue ♪"), title))
+        guard !client.songEditPending else { return }
+        client.control(control)
+        switch control {
+        case .playPause:
+            guard client.player?.saved == true else {
+                return model.show(.text(tr("這首不能暫停", "Can't pause this one"), tr("YouTube 直播只能切歌或全螢幕", "A YouTube stream can only skip or fill the screen")), seconds: 3)
+            }
+            model.show(.text(client.player?.playing == true ? tr("❚❚ 暫停", "❚❚ Paused") : tr("▶ 播放", "▶ Playing"), nil))
+        case .lyrics:
+            guard client.player?.lyricsAvailable == true else {
+                return model.show(.text(tr("這首沒有歌詞", "No lyrics for this song"), nil))
+            }
+            model.show(.text(client.player?.lyricsShown == true ? tr("歌詞 關", "Lyrics off") : tr("歌詞 開", "Lyrics on"),
+                             client.player?.lyricsShown == true ? nil : tr("對不上拍子？長按「歌詞」拖動對時", "Off the beat? Hold LYRICS to line them up")))
+        case .back10: model.show(.text(tr("倒退 10 秒", "Back 10 s"), nil))
+        case .forward10: model.show(.text(tr("快轉 10 秒", "Ahead 10 s"), nil))
+        case .keyUp, .keyDown, .keyReset:
+            let now = client.player?.semitones ?? 0
+            let key = control == .keyReset ? 0 : min(6, max(-6, now + (control == .keyUp ? 1 : -1)))
+            model.show(.text(tr("音調", "Key"), key == 0 ? tr("原調", "0") : String(format: "%+d", key)))
+        default: break
+        }
+    }
+
+    /// 原唱/伴唱: switches when karaoke is ready; otherwise says why not, and how long it will take.
+    private func vocals() {
+        model.press()
+        field = nil
+        guard client.songs != nil else { return model.show(.text(tr("未連線", "Not connected"), nil)) }
+        let state = client.player ?? PlayerState()
+        let said = state.vocalsPress
+        // The Mac also says it on the TV, so everyone in the room knows.
+        if state.vocals != .none, !client.songEditPending { client.control(.vocals) }
+        model.show(.text(said.title, said.detail), seconds: said.detail == nil ? 1.8 : 4)
     }
 
     /// Picks a song from a list; the next screen asks 點播 or 插播.
@@ -830,6 +1309,14 @@ struct RemoteView: View {
         model.show(.text(tr("立即播放 ♪", "Playing now ♪"), choice.title))
     }
 
+    /// Searches YouTube for a favorite's MV on the 點歌 page, like typing its name.
+    private func findMV(_ song: FavoriteSong) {
+        model.press()
+        model.page = nil
+        model.searchText = song.searchText
+        submitSearch()
+    }
+
     private func submitSearch() {
         field = nil
         let text = model.searchText
@@ -838,9 +1325,14 @@ struct RemoteView: View {
         model.selection = 0
     }
 
-    private func queued(_ video: YouTubeVideo) -> Bool {
-        guard let queue = client.songs else { return false }
-        return queue.current?.video == video || queue.upcoming.contains { $0.video == video }
+    private func queuePosition(video: YouTubeVideo?, savedID: String? = nil) -> String? {
+        guard let queue = client.songs else { return nil }
+        func matches(_ entry: KaraokeQueue.Entry) -> Bool {
+            (video != nil && entry.video == video) || (savedID != nil && entry.savedID == savedID)
+        }
+        if let current = queue.current, matches(current) { return tr("正在唱", "Now") }
+        guard let index = queue.upcoming.firstIndex(where: matches) else { return nil }
+        return tr("待播第 \(index + 1) 首", "No. \(index + 1) in queue")
     }
 
     private func join() {
@@ -957,40 +1449,6 @@ private struct PartyRim: View {
         .blendMode(.screen)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// A line of text that scrolls right to left, like the song ticker on a KTV screen.
-private struct Ticker: View {
-    let text: String
-    @State private var width: CGFloat = 0
-    @State private var started = Date()
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    var body: some View {
-        GeometryReader { proxy in
-            let line = Text(text).font(RemoteFont.lcd(12.5, .bold)).lineLimit(1).fixedSize()
-            if still {
-                line.frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
-            } else {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                    let span = Double(width + 28)
-                    let elapsed = max(0, context.date.timeIntervalSince(started) - 1.5)
-                    let moved = width > proxy.size.width ? (elapsed * 33).truncatingRemainder(dividingBy: span) : 0
-                    line
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
-                        .overlay(alignment: .leading) {
-                            if width > proxy.size.width { line.offset(x: width + 28) }
-                        }
-                        .offset(x: -moved)
-                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
-                }
-            }
-        }
-        .clipped()
-        .onChange(of: text) { started = .now }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
     }
 }
 
@@ -1213,49 +1671,6 @@ private struct HoldKey<Label: View>: View {
     }
 }
 
-/// A tall VOL-style rocker: + on top, − below.
-private struct Rocker: View {
-    let up: () -> Void
-    let down: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HoldKey(action: up) { pressed in half("plus", pressed: pressed, top: true) }
-            HoldKey(action: down) { pressed in half("minus", pressed: pressed, top: false) }
-        }
-        .clipShape(Capsule())
-        .background {
-            ZStack {
-                Capsule().fill(Color.black.opacity(0.55)).padding(-2).offset(y: 2)
-                Capsule().fill(RemoteColor.rubber.mix(with: .black, by: 0.55)).offset(y: 4)
-            }
-            .shadow(color: .black.opacity(0.55), radius: 3, y: 3)
-        }
-        .overlay {
-            Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.25), .clear, .black.opacity(0.3)],
-                                                  startPoint: .top, endPoint: .bottom), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-    }
-
-    private func half(_ symbol: String, pressed: Bool, top: Bool) -> some View {
-        ZStack {
-            LinearGradient(colors: [RemoteColor.rubber.mix(with: .white, by: top ? 0.14 : 0.02),
-                                    RemoteColor.rubber.mix(with: .black, by: top ? 0.05 : 0.2)],
-                           startPoint: .top, endPoint: .bottom)
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .heavy))
-                .foregroundStyle(RemoteColor.keyText)
-        }
-        .brightness(pressed ? -0.1 : 0)
-        .offset(y: pressed ? 2.5 : 0)
-        .overlay(alignment: top ? .bottom : .top) {
-            Rectangle().fill(Color.black.opacity(0.45)).frame(height: 0.8)
-        }
-    }
-}
-
-/// The round arrow pad with OK in the middle.
 private struct DPad: View {
     let up: () -> Void
     let down: () -> Void
@@ -1312,5 +1727,245 @@ private struct ArrowPress: ButtonStyle {
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.88 : 1)
             .onChange(of: configuration.isPressed) { _, down in if down { KeyFeel.key() } }
+    }
+}
+
+/// YouTube's own pictures for videos, fetched once and kept while the app runs.
+@MainActor
+final class VideoThumbnails: ObservableObject {
+    static let shared = VideoThumbnails()
+    @Published private(set) var images: [String: UIImage] = [:]
+    private var asked: Set<String> = []
+
+    func image(for video: YouTubeVideo) -> UIImage? {
+        if let image = images[video.id] { return image }
+        guard !asked.contains(video.id),
+              let url = URL(string: "https://i.ytimg.com/vi/\(video.id)/mqdefault.jpg") else { return nil }
+        asked.insert(video.id)
+        Task {
+            // A video that's gone gets YouTube's small grey stand-in; the plain icon says that better.
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
+                  image.size.width >= 200 else {
+                asked.remove(video.id)
+                return
+            }
+            images[video.id] = image
+        }
+        return nil
+    }
+}
+
+/// A video's picture on the green screen, framed like a little TV.
+struct VideoThumb: View {
+    let video: YouTubeVideo
+    var width: CGFloat = 60
+    @ObservedObject private var pictures = VideoThumbnails.shared
+
+    var body: some View {
+        ZStack {
+            RemoteColor.ink.opacity(0.16)
+            if let image = pictures.image(for: video) {
+                Image(uiImage: image).resizable().scaledToFill().saturation(0.85)
+            } else {
+                Image(systemName: "play.rectangle").font(.system(size: width * 0.26, weight: .semibold)).opacity(0.45)
+            }
+        }
+        .frame(width: width, height: width * 9 / 16)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(RemoteColor.ink.opacity(0.65), lineWidth: 1))
+        .accessibilityHidden(true)
+    }
+}
+
+
+/// 歌詞對時 on the green screen. The lyrics scroll along with the song, and the line between ▶ ◀ is the one
+/// the Mac shows as sung now. Drag them until the line being sung sits there and let go: the Mac shows them
+/// that way from then on, for this song. 提早 and 延後 fine-tune; 回到原本時間 undoes it.
+struct LyricsTimingScreen: View {
+    @ObservedObject var client: MicClient
+
+    /// How far the lyrics are being dragged, in lines (positive brings later lines onto the marks).
+    @State private var dragged: Double?
+    @State private var startOffset = 0.0
+    @State private var lastLine: Int?
+    /// The timing just set here, shown until the Mac says it has it.
+    @State private var sent: Double?
+    @State private var sentClear: Task<Void, Never>?
+
+    private let rowHeight: CGFloat = 28
+    private var ink: Color { RemoteColor.ink }
+
+    /// The shift showing now: the one just set here, until the Mac has it.
+    private var offset: Double { sent ?? client.player?.lyricsOffset ?? 0 }
+
+    var body: some View {
+        let state = client.player
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(tr("歌詞對時", "Line up lyrics")).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(LyricsLines.label(dragged == nil ? offset : previewOffset ?? offset)).lineLimit(1)
+            }
+            .font(RemoteFont.lcd(13, .heavy))
+            if let state, state.saved, let sheet = client.lyrics, sheet.id == state.lyricsID, !sheet.lines.isEmpty {
+                wheel(sheet)
+                fineTune
+                Text(dragged == nil ? tr("把正在唱的那句拖到 ▶ ◀ 中間，放手就對好了", "Drag the line being sung between ▶ ◀ and let go")
+                                    : tr("放手就對好了", "Let go to set it"))
+                    .font(RemoteFont.lcd(12, .medium))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            } else {
+                Spacer(minLength: 0)
+                Text(state?.saved == true && state?.lyricsAvailable == true
+                     ? tr("歌詞載入中…", "Getting the lyrics…") : tr("這首沒有歌詞", "No lyrics for this song"))
+                    .font(RemoteFont.lcd(14, .semibold))
+                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+            }
+        }
+        .onChange(of: client.player?.lyricsOffset) { _, now in
+            if let sent, let now, abs(sent - now) < 0.05 { self.sent = nil }
+        }
+        .onChange(of: client.player?.lyricsID) { sent = nil; dragged = nil }
+    }
+
+    // MARK: The lyrics
+
+    /// The song's time now, moved along since the Mac last said.
+    private func songTime(at date: Date) -> Double {
+        guard let state = client.player else { return 0 }
+        let since = state.playing ? min(2, max(0, date.timeIntervalSince(client.playerAt))) : 0
+        return state.exactPosition + since
+    }
+
+    private func wheel(_ sheet: LyricsSheet) -> some View {
+        let starts = sheet.lines.map(\.start)
+        return TimelineView(.animation) { context in
+            let now = songTime(at: context.date)
+            let at = LyricsLines.position(of: now - (dragged == nil ? offset : startOffset), in: starts) + (dragged ?? 0)
+            GeometryReader { geo in
+                let middle = geo.size.height / 2
+                let reach = Int((geo.size.height / rowHeight / 2).rounded(.up)) + 1
+                let center = Int(at.rounded())
+                let low = max(-1, center - reach)
+                let high = min(sheet.lines.count - 1, center + reach)
+                ZStack(alignment: .topLeading) {
+                    // The marks: the line between them is the one sung now.
+                    HStack {
+                        Text("▶")
+                        Spacer()
+                        Text("◀")
+                    }
+                    .font(RemoteFont.lcd(13, .heavy))
+                    .padding(.horizontal, 4)
+                    .frame(width: geo.size.width, height: rowHeight)
+                    .background(ink.opacity(dragged == nil ? 0.12 : 0.2))
+                    .offset(y: middle - rowHeight / 2)
+                    if low <= high {
+                        ForEach(low...high, id: \.self) { index in
+                            let distance = Double(index) - at
+                            let near = abs(distance) < 0.5
+                            Text(index < 0 ? tr("♪ 前奏 ♪", "♪ intro ♪") : sheet.lines[index].text)
+                                .font(RemoteFont.lcd(near ? 16 : 14, near ? .heavy : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                                .opacity(index < 0 ? 0.45 : max(0.28, 1 - abs(distance) * 0.24))
+                                .frame(width: max(0, geo.size.width - 40), height: rowHeight)
+                                .offset(x: 20, y: middle - rowHeight / 2 + CGFloat(distance) * rowHeight)
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .clipped()
+            }
+        }
+        .frame(minHeight: rowHeight * 3, maxHeight: .infinity)
+        .overlay(alignment: .top) { Rectangle().fill(ink.opacity(0.3)).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.3)).frame(height: 1) }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2)
+            .onChanged { value in drag(value.translation.height, starts: starts) }
+            .onEnded { _ in release(starts: starts) })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tr("歌詞對時", "Line up lyrics"))
+        .accessibilityValue(LyricsLines.label(offset))
+        .accessibilityAdjustableAction { direction in nudge(direction == .increment ? 0.2 : -0.2) }
+    }
+
+    /// What the timing would be if the drag ended now.
+    private var previewOffset: Double? {
+        guard let dragged, let sheet = client.lyrics else { return nil }
+        let starts = sheet.lines.map(\.start)
+        let now = songTime(at: Date())
+        return LyricsLines.offset(placing: LyricsLines.position(of: now - startOffset, in: starts) + dragged,
+                                  at: now, starts: starts)
+    }
+
+    private func drag(_ points: CGFloat, starts: [Double]) {
+        if dragged == nil {
+            startOffset = offset
+            lastLine = nil
+        }
+        // The lines follow the finger: dragging up brings later lines onto the marks.
+        dragged = Double(-points / rowHeight)
+        let line = Int((LyricsLines.position(of: songTime(at: Date()) - startOffset, in: starts) + (dragged ?? 0)).rounded())
+        if lastLine != nil, line != lastLine { KeyFeel.tick() }
+        lastLine = line
+    }
+
+    private func release(starts: [Double]) {
+        guard let dragged else { return }
+        let now = songTime(at: Date())
+        let target = LyricsLines.position(of: now - startOffset, in: starts) + dragged
+        let value = LyricsLines.offset(placing: target, at: now, starts: starts)
+        self.dragged = nil
+        set(value)
+    }
+
+    // MARK: Fine-tuning
+
+    private var fineTune: some View {
+        HStack(spacing: 6) {
+            screenKey(tr("▲ 提早", "▲ Sooner")) { nudge(-0.2) }
+            Text(tr("0.2 秒", "0.2 s")).font(RemoteFont.lcd(12, .medium)).frame(maxWidth: .infinity)
+            screenKey(tr("延後 ▼", "Later ▼")) { nudge(0.2) }
+            if abs(offset) >= 0.05 {
+                screenKey(tr("↺ 原本", "↺ Reset")) { set(0) }
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func screenKey(_ label: String, action: @escaping () -> Void) -> some View {
+        Text(label)
+            .font(RemoteFont.lcd(13, .heavy))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .frame(height: 30)
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(lineWidth: 1.2))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                KeyFeel.key()
+                action()
+            }
+            .accessibilityAddTraits(.isButton)
+    }
+
+    private func nudge(_ seconds: Double) {
+        set(((offset + seconds) * 10).rounded() / 10)
+    }
+
+    private func set(_ value: Double) {
+        guard abs(value - offset) >= 0.05 else { return }
+        KeyFeel.switchClick()
+        sent = value
+        client.setLyricsTiming(value)
+        sentClear?.cancel()
+        sentClear = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { sent = nil }
+        }
     }
 }

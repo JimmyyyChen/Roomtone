@@ -14,7 +14,8 @@ struct YouTubePlayer: NSViewRepresentable {
         }
     }
 
-    let entry: KaraokeQueue.Entry
+    let entryID: UUID
+    let video: YouTubeVideo
     let playOnLoad: Bool
     @Binding var volume: Double
     let failed: (String) -> Void
@@ -41,16 +42,16 @@ struct YouTubePlayer: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.failed = failed
         coordinator.stateChanged = stateChanged
-        if coordinator.loaded == entry.id {
+        if coordinator.loaded == entryID {
             coordinator.setVolume(percent, in: webView)
             return
         }
         guard let bundleID = Bundle.main.bundleIdentifier?.lowercased(),
               let baseURL = URL(string: "https://\(bundleID)/") else { return }
-        coordinator.loaded = entry.id
+        coordinator.loaded = entryID
         coordinator.volume = percent
         coordinator.navigation = webView.loadHTMLString(
-            Self.playerHTML(entry: entry, origin: "https://\(bundleID)", volume: percent, play: playOnLoad),
+            playerHTML(origin: "https://\(bundleID)", volume: percent, play: playOnLoad),
             baseURL: baseURL)
     }
 
@@ -62,7 +63,7 @@ struct YouTubePlayer: NSViewRepresentable {
         webView.loadHTMLString("", baseURL: nil)
     }
 
-    private static func playerHTML(entry: KaraokeQueue.Entry, origin: String, volume: Int, play: Bool) -> String {
+    private func playerHTML(origin: String, volume: Int, play: Bool) -> String {
         """
         <!doctype html>
         <html>
@@ -73,7 +74,7 @@ struct YouTubePlayer: NSViewRepresentable {
           iframe { display: block; }
         </style>
         <iframe id="player" title="YouTube video player"
-          src="\(entry.track.video.embedURL.absoluteString)?enablejsapi=1&amp;origin=\(origin)&amp;playsinline=1"
+          src="\(video.embedURL.absoluteString)?enablejsapi=1&amp;origin=\(origin)&amp;playsinline=1"
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
         <script>
           let player;
@@ -81,7 +82,7 @@ struct YouTubePlayer: NSViewRepresentable {
           let music = \(volume);
           let updateAt = 0;
           const notify = (event) => {
-            window.webkit.messageHandlers.roomtonePlayer.postMessage({id: "\(entry.id.uuidString)", ...event});
+            window.webkit.messageHandlers.roomtonePlayer.postMessage({id: "\(entryID.uuidString)", ...event});
           };
 
           window.roomtoneSetMusicVolume = (value) => {

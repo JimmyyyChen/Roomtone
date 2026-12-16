@@ -15,7 +15,16 @@ struct RoomtoneHostApp: App {
         }
         .defaultSize(width: 1240, height: 780)
         .windowResizability(.contentMinSize)
-        .commands { VoiceCommands(room: room) }
+        .commands {
+            VoiceCommands(room: room)
+            AVSyncCommands()
+        }
+
+        Window(tr("音畫同步", "Picture and Sound Sync"), id: "avsync") {
+            AVSyncCalibrationView()
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
 
         Settings {
             SoundSettingsView(room: room)
@@ -114,19 +123,35 @@ private struct StageView: View {
         .frame(minWidth: 900, minHeight: 560)
         .background(Palette.canvas)
         .foregroundStyle(Palette.ink)
-        .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in deck.tick() }
+        .onReceive(tickClock) { _ in deck.tick() }
+        // Like a KTV machine: when a song ends, the next one in line starts.
+        .onChange(of: deck.playedToEnd) { songEnded() }
+        .onChange(of: options.playback) { _, state in if state == .ended { songEnded() } }
+        .onReceive(stateClock) { _ in
+            // The phone gets the lyrics of a saved song once, so it can drag them into line.
+            var saved = false
+            if case .saved = options.nowPlaying { saved = true }
+            if room.lyricsID != (saved ? lyrics.sheetID : nil) { room.setLyrics(saved ? lyrics.sheet : nil) }
+            room.setPlayerState(playerState)
+        }
         .task {
             downloader.onSaved = { video, file in songSaved(video, file) }
             // The phone's song book lists My songs and can sing one now (插播).
             room.onPlaySaved = { id in
                 if let song = library.songs.first(where: { $0.phoneID == id }) { playSaved(song) }
             }
+            room.onControl = { control in remoteControl(control) }
+            room.onLyricsTiming = { offset in lyrics.setTiming(offset) }
+            // A remote in any phone's browser, for friends without the app.
+            WebRemote.shared.start(room: room)
+            // Apple Music and Spotify favorites, for the song books on the phone and the web remote.
+            MusicFavorites.shared.watch { room.setFavorites($0, spotifyClientID: $1) }
             shareLibrary()
         }
         .onChange(of: library.songs) { _, _ in shareLibrary() }
         .onChange(of: remover.revision) { _, _ in shareLibrary() }
         .onChange(of: room.songs.current?.id, initial: true) { _, _ in currentSongChanged() }
-        .onChange(of: room.songs.upcoming.map(\.video), initial: true) { _, _ in updateUpNext() }
+        .onChange(of: room.songs.upcoming, initial: true) { _, _ in updateUpNext() }
         .onChange(of: library.songs) { _, _ in
             updateUpNext()
             checkStage()
@@ -167,6 +192,141 @@ private struct StageView: View {
                 options.importError = error.localizedDescription
             }
         }
+    }
+
+    // MARK: The phone's remote
+
+    /// The song on stage, as the phone shows it.
+    /// Kept across redraws: a timer made in `body` starts over each time the view redraws, so one slower than
+    /// the redraws (the song's time moves 20 times a second) would never fire.
+    @State private var tickClock = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    @State private var stateClock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    private var playerState: PlayerState {
+        var state = PlayerState()
+        state.title = nowPlayingTitle
+        state.bigVideo = LivingRoomModel.shared.videoExpanded
+        if case .youtube = options.nowPlaying { state.vocals = .youtube }
+        guard case .saved = options.nowPlaying, deck.duration > 0 else { return state }
+        state.saved = true
+        state.playing = deck.isPlaying
+        state.position = Int(deck.position)
+        state.duration = Int(deck.duration)
+        state.semitones = deck.semitones
+        state.karaoke = deck.version != .original || deck.wantedVersion != nil
+        state.karaokePending = deck.version == .original && deck.wantedVersion != nil
+        vocalsState(into: &state)
+        state.lyricsAvailable = !lyrics.tracks.isEmpty
+        state.lyricsShown = lyrics.shown && !lyrics.tracks.isEmpty
+        state.lyricsSize = lyrics.size
+        if let id = lyrics.sheetID {
+            state.lyricsID = id
+            state.lyricsOffset = lyrics.offset
+            state.exactPosition = (deck.position * 10).rounded() / 10
+        }
+        return state
+    }
+
+    /// What the 原唱/伴唱 key can do, how far the karaoke version is, and why it can't when it can't.
+    private func vocalsState(into state: inout PlayerState) {
+        guard let source = deck.sourceURL else { return }
+        if deck.playsAsIs { state.vocals = .backing; return }
+        if deck.version != .original { state.vocals = .karaoke; return }
+        if let wanted = deck.wantedVersion {
+            state.vocals = .making
+            if let running = remover.running, running.source == source, running.version == wanted {
+                state.karaokePercent = Int(remover.progress * 100)
+                state.karaokeMinutes = remover.secondsLeft.map { max(1, Int(($0 / 60).rounded(.up))) }
+            } else {
+                state.karaokeMinutes = Self.minutes(toMake: wanted, seconds: deck.duration)
+            }
+            return
+        }
+        if remover.isReady(.demucs, for: source) || remover.isReady(.roformer, for: source) { state.vocals = .vocals; return }
+        if !VocalRemover.isInstalled { state.vocals = .unavailable; return }
+        if let error = deck.versionError {
+            state.vocals = .failed
+            state.vocalsNote = error
+            return
+        }
+        state.vocals = .notMade
+        state.karaokeMinutes = Self.minutes(toMake: .demucs, seconds: deck.duration)
+    }
+
+    /// About how many minutes this Mac takes to make a karaoke version of a song this long.
+    private static func minutes(toMake version: VocalVersion, seconds: Double) -> Int {
+        max(1, Int(((seconds * VocalRemover.speed(for: version) + 15) / 60).rounded(.up)))
+    }
+
+    /// A key on the phone's remote.
+    private func remoteControl(_ control: PlayerControl) {
+        let model = LivingRoomModel.shared
+        let saved: Bool = { if case .saved = options.nowPlaying { return deck.duration > 0 } else { return false } }()
+        switch control {
+        case .playPause: if saved { deck.toggle() }
+        case .replay: if saved { deck.seek(to: 0) }
+        case .back10: if saved { deck.seek(to: max(0, deck.position - 10)) }
+        case .forward10: if saved { deck.seek(to: min(deck.duration - 1, deck.position + 10)) }
+        case .keyDown: if saved { deck.setKey(deck.semitones - 1) }
+        case .keyUp: if saved { deck.setKey(deck.semitones + 1) }
+        case .keyReset: if saved { deck.setKey(0) }
+        case .vocals:
+            // A backing track, a YouTube stream, or a Mac without the vocal remover: nothing to switch. The TV says why.
+            // While it's being made, pressing again only says how long is left; it still switches by itself.
+            let before = playerState
+            guard saved, let source = deck.sourceURL, ![.backing, .youtube, .unavailable, .making, .none].contains(before.vocals) else {
+                return announceVocals(before)
+            }
+            defer { announceVocals(before) }
+            let instrumental = deck.version != .original || deck.wantedVersion != nil
+            deck.chooseVersion(instrumental ? .original : LocalTrackDeck.wantsBest(for: source) ? .roformer : .demucs)
+        case .lyrics: lyrics.shown.toggle()
+        case .lyricsBigger: lyrics.resize(1)
+        case .lyricsSmaller: lyrics.resize(-1)
+        case .bigVideo:
+            if model.videoExpanded {
+                model.revealTV()
+            } else {
+                model.bookOpen = false
+                model.go(.tv)
+                model.expandVideo()
+            }
+        }
+        room.setPlayerState(playerState)
+        announce(control)
+    }
+
+    /// The TV says what the remote just did, like a KTV machine's on-screen text.
+    private func announce(_ control: PlayerControl) {
+        let state = playerState
+        let key = state.semitones == 0 ? tr("原調", "ORIGINAL") : String(format: "%+d", state.semitones)
+        switch control {
+        case .playPause: room.announce(state.playing ? tr("▶ 播放", "▶ PLAY") : tr("❚❚ 暫停", "❚❚ PAUSE"))
+        case .replay: room.announce(tr("重唱 ⟲", "FROM THE TOP ⟲"))
+        case .back10: room.announce(tr("◀◀ 倒退 10 秒", "◀◀ BACK 10 S"), PlayerState.time(state.position))
+        case .forward10: room.announce(tr("▶▶ 快轉 10 秒", "▶▶ AHEAD 10 S"), PlayerState.time(state.position))
+        case .keyDown: room.announce(tr("降 ♭", "KEY ♭"), key)
+        case .keyUp: room.announce(tr("升 ♯", "KEY ♯"), key)
+        case .keyReset: room.announce(tr("音調", "KEY"), key)
+        case .vocals: break  // Said from the state before the press, by announceVocals.
+        case .lyrics: room.announce(lyrics.shown ? tr("歌詞 開", "LYRICS ON") : tr("歌詞 關", "LYRICS OFF"))
+        case .lyricsBigger, .lyricsSmaller: room.announce(tr("歌詞大小", "LYRICS SIZE"), "\(Int((lyrics.size * 100).rounded()))%")
+        case .bigVideo: break
+        }
+    }
+
+    /// A song played to its end: the next one in line starts by itself.
+    private func songEnded() {
+        guard let next = room.songs.upcoming.first else { return }
+        let title = room.songTitle(next)
+        room.advanceSong(expected: next.id)
+        room.announce(tr("下一首 ▶", "NEXT SONG ▶"), title)
+    }
+
+    /// The TV says what 原唱/伴唱 did, from how things were when it was pressed.
+    private func announceVocals(_ before: PlayerState) {
+        let said = before.vocalsPress
+        room.announce(said.title, said.detail)
     }
 
     /// Sends My songs to the phone's song book.
@@ -276,7 +436,7 @@ private struct StageView: View {
     private var livingRoomTV: LivingRoomTV {
         switch options.nowPlaying {
         case .nothing: .off
-        case .youtube(let entry): .youtube(title: entry.track.name)
+        case .youtube(let entry): .youtube(title: room.songTitle(entry) ?? "")
         // The getting-ready card sits on the TV like a YouTube video does.
         case .preparing(let pending): .youtube(title: pending.title)
         case .saved(let song): .saved(title: song.title, video: options.opening == nil ? options.localVideo : nil)
@@ -307,7 +467,7 @@ private struct StageView: View {
     private var nowPlayingTitle: String? {
         switch options.nowPlaying {
         case .nothing: nil
-        case .youtube(let entry): entry.track.name
+        case .youtube(let entry): room.songTitle(entry)
         case .preparing(let pending): pending.title
         case .saved(let song): song.title
         }
@@ -332,7 +492,7 @@ private struct StageView: View {
         case .youtube(let entry):
             if let error = options.playerError { return error }
             let state = options.playback.map { $0.label + " · " } ?? ""
-            if BackingTracks.isBacking(entry.video, title: entry.track.name) { return state + tr("正在播放 YouTube 伴奏。", "Playing a backing track from YouTube.") }
+            if BackingTracks.isBacking(entry.video, title: room.songTitle(entry) ?? "") { return state + tr("正在播放 YouTube 伴奏。", "Playing a backing track from YouTube.") }
             return state + tr("正在播放 YouTube 原唱。", "Playing from YouTube, with the singer.")
         case .preparing(let pending):
             if let problem = failure(of: pending) { return problem.title }
@@ -361,7 +521,8 @@ private struct StageView: View {
         case .preparing(let pending):
             preparingPanel(pending)
         case .youtube(let current):
-            YouTubePlayer(entry: current,
+            if let video = current.video {
+                YouTubePlayer(entryID: current.id, video: video,
                           playOnLoad: room.autoplaySong == current.id || options.playAsIs.contains(current.id.uuidString),
                           volume: mixerBinding(.music),
                           failed: { message in
@@ -372,7 +533,8 @@ private struct StageView: View {
                               options.playback = state
                               if state == .playing { options.playerError = nil }
                           })
-                .background(.black)
+                    .background(.black)
+            }
         case .saved(let song):
             Group {
                 if let video = options.localVideo {
@@ -505,11 +667,10 @@ private struct StageView: View {
     /// Plays a song from My songs. A saved YouTube song becomes the current song, so the iPhone shows it too.
     private func playSaved(_ song: SavedSong) {
         options.autoplay = song.id
-        library.notePlayed(song)
         if let video = song.video {
             room.loadSong(KaraokeTrack(video: video))
         } else {
-            prepare(PendingSong(entry: nil, local: song), force: true)
+            room.loadSavedSong(song.phoneID)
         }
     }
 
@@ -531,19 +692,31 @@ private struct StageView: View {
             }
             return
         }
-        downloader.stage = current.video
-        prepare(PendingSong(entry: current, local: nil), force: true)
+        if current.savedID != nil {
+            guard let song = library.song(for: current) else {
+                deck.pause()
+                options.nowPlaying = .nothing
+                options.importError = tr("找不到這首歌的檔案。", "This song's file is unavailable.")
+                VocalRemover.shared.playing = nil
+                return
+            }
+            prepare(PendingSong(entry: current, local: song), force: true)
+        } else {
+            downloader.stage = current.video
+            prepare(PendingSong(entry: current, local: nil), force: true)
+        }
     }
 
     /// Tells the vocal remover which saved songs are coming up, so their versions are made in that order.
     /// Queued songs also download by themselves, and their instrumental always gets made, whichever you usually choose.
     private func updateUpNext() {
-        VocalRemover.shared.upNext = room.songs.upcoming.compactMap { library.song(for: $0.video)?.preparedAudio }
-        downloader.upNext = room.songs.upcoming.map(\.video)
-        autoSave(room.songs.upcoming.map(\.video))
-        for entry in room.songs.upcoming {
-            guard let song = library.song(for: entry.video), !BackingTracks.isBacking(song),
-                  let audio = song.preparedAudio else { continue }
+        let saved = room.songs.upcoming.compactMap { library.song(for: $0) }
+        let videos = room.songs.upcoming.compactMap(\.video)
+        VocalRemover.shared.upNext = saved.compactMap(\.preparedAudio)
+        downloader.upNext = videos
+        autoSave(videos)
+        for song in saved where !BackingTracks.isBacking(song) {
+            guard let audio = song.preparedAudio else { continue }
             guard VocalRemover.shared.failure(.demucs, for: audio) == nil else { continue }
             VocalRemover.shared.make(.demucs, for: audio, asked: false)
         }
@@ -573,7 +746,7 @@ private struct StageView: View {
 
     /// The saved copy of a song, if there is one yet.
     private func savedCopy(_ pending: PendingSong) -> SavedSong? {
-        pending.local ?? pending.entry.flatMap { library.song(for: $0.video) }
+        pending.local ?? pending.entry.flatMap { library.song(for: $0) }
     }
 
     private func readiness(of pending: PendingSong) -> Readiness {
@@ -769,6 +942,7 @@ private struct StageView: View {
             options.localVideo = hasVideo ? url : nil
             guard deck.open(audio, title: song.title,
                             asIs: BackingTracks.isBacking(song)) else { return }
+            library.notePlayed(song)
             lyrics.load(for: url)
             alignLyrics(audio)
             fetchLyrics(for: song)
@@ -837,7 +1011,7 @@ private struct PendingSong: Equatable {
     let local: SavedSong?
 
     var key: String { entry?.id.uuidString ?? local?.id ?? "" }
-    var title: String { local?.title ?? entry?.track.name ?? "" }
+    var title: String { local?.title ?? entry?.track?.name ?? "" }
 }
 
 /// Why the song on stage can't play yet: its download failed. Roomtone asks what to do.
@@ -1125,6 +1299,8 @@ private struct SoundSettingsView: View {
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Divider()
+            AVSyncSettingsSection()
         }
         .padding(24)
         .frame(width: 380)

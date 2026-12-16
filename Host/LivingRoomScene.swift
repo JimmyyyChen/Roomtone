@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import ImageIO
 import SceneKit
 
@@ -61,8 +62,8 @@ enum SpeakerKnob: Int, CaseIterable, Identifiable {
 }
 
 /// A Taiwanese apartment living room, some night around 2005: honey teak floorboards, a silver CRT on a cherry
-/// cabinet, a karaoke amp and two tower speakers, a leather sofa, a glass coffee table with a thermos and the
-/// song book, iron bars on the window and a warm light from the hallway. Real sizes, soft light, a little
+/// cabinet, a karaoke amp and two tower speakers, a leather sofa, and a glass table with tea, the
+/// song book and the room's QR stand. Iron bars on the window and a warm light from the hallway. Real sizes, soft light, a little
 /// mess. The film look on top (`FilmRenderer`) does the rest. When a song plays, the party light on the
 /// speaker spins colored dots around the room.
 final class LivingRoomScene: NSObject {
@@ -86,6 +87,8 @@ final class LivingRoomScene: NSObject {
     /// Called the same way with the song machine's front, so its buttons can be pressed.
     var onAmpRect: ((CGRect?) -> Void)?
     var onMachineRect: ((CGRect?) -> Void)?
+    var onJoinStandRect: ((CGRect?) -> Void)?
+    var onPartySwitchRect: ((CGRect?) -> Void)?
     /// Called on the main thread when the camera stops at a spot (with that spot), and with nil when it starts walking.
     var onArrival: ((RoomSpot?) -> Void)?
     private var lastArrival: RoomSpot??
@@ -106,6 +109,24 @@ final class LivingRoomScene: NSObject {
     private let vcrDisplay = SCNMaterial()
     private let machineFace = SCNNode()
     private let machineMaterial = SCNMaterial()
+    private static let joinStandSize = SIMD2<Float>(0.25, 0.3125)
+    private let joinStand = SCNNode()
+    private let joinStandFace = SCNNode()
+    private let tvJoinStand = SCNNode()
+    private let tvJoinStandFace = SCNNode()
+    private let joinStandPaper = SCNMaterial()
+    private var lastJoinStandRect: CGRect??
+    private static let partySwitchSize = SIMD2<Float>(0.155, 0.195)
+    private let partySwitchPlate = SCNNode()
+    private let partyRocker = SCNNode()
+    private let partyIndicator = SCNMaterial()
+    private var lastPartySwitchRect: CGRect??
+    private var partySwitchOn = false
+    private var partySwitchPosition = 0.0
+    private var joinStandCode: NSImage?
+    private var joinStandChinese = false
+    private var joinStandWeb = false
+    private var joinStandUncovered = false
     private var knobNodes: [SpeakerKnob: SCNNode] = [:]
     private var woofers: [SCNNode] = []
     // The same coordinate system positions the physical shafts and the printed controls.
@@ -120,6 +141,10 @@ final class LivingRoomScene: NSObject {
     }
     private let fanHead = SCNNode()
     private let fanBlades = SCNNode()
+    private let fanSweep = SCNNode()
+    private var fanSpeed = 0.0
+    private var fanAngle = 0.0
+    private var fanSwingTime = 0.0
     private let partyRig = SCNNode()
     private var partyLights: [SCNNode] = []
     private let partyBall = SCNMaterial()
@@ -133,6 +158,14 @@ final class LivingRoomScene: NSObject {
     private let lamp = SCNNode()
     private let lampDown = SCNNode()
     private let tvLight = SCNNode()
+    private let screenColorContext = CIContext(options: [.cacheIntermediates: false])
+    private let screenColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private weak var sampledVideo: AVPlayerItem?
+    private var frameOutput: AVPlayerItemVideoOutput?
+    private var nextColorSample = 0.0
+    private let neutralTVColor = SIMD3<Double>(0.70, 0.80, 0.91)
+    private var videoColor = SIMD3<Double>(0.70, 0.80, 0.91)
+    private var reflectedColor = SIMD3<Double>(0.70, 0.80, 0.91)
     private let hall = SCNNode()
     private let street = SCNNode()
     private let sweep = SCNNode()
@@ -140,6 +173,7 @@ final class LivingRoomScene: NSObject {
     // Written on the main thread, read while drawing (also on the main thread).
     private var partyTarget = 0.0
     private var party = 0.0
+    var airHaze: Float { Float(0.12 + 0.52 * party) }
     private var tvState = LivingRoomTV.off
     private var pulseTarget = 0.0
     private var pulse = 0.0
@@ -173,11 +207,13 @@ final class LivingRoomScene: NSObject {
     /// Start at the current pose even when the user changes destination mid-move.
     func go(to next: RoomSpot, animated: Bool) {
         spot = next
+        joinStand.isHidden = next != .room
+        tvJoinStand.isHidden = next != .tv
         let pose = pose(for: next)
         let aim = SCNNode()
         aim.simdPosition = pose.position
         aim.simdLook(at: pose.target)
-        let exposure: CGFloat = next == .speaker ? 0.5 : next == .tv ? -0.7 : -1.1
+        let exposure: CGFloat = next == .speaker ? 0.5 : next == .tv ? -0.7 : -0.95
         let focus = CGFloat(simd_distance(pose.position, pose.focus))
         let camera = cameraNode.camera
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let now = lastTime {
@@ -233,17 +269,18 @@ final class LivingRoomScene: NSObject {
         switch spot {
         case .room:
             // Sitting on the sofa's middle seat, leaning back: the coffee table in front, the TV across the room.
-            return ([-0.05, 1.13, 1.6], [-0.12, 0.8, -2.2], Self.screenCenter, 2.4)
+            return ([0.24, 1.07, 1.45], [-0.09, 0.64, -2.10], Self.screenCenter, 4.5)
         case .tv:
             // In front of the TV, far enough back to see the song machine under it too. The camera looks
             // straight ahead, so the screen and the machine's front stay square for what's drawn on them.
             // Reserve the side gutters for the pairing slip even in a tall window.
-            let aspect = Float(max(0.5, (viewSize.width - 300) / max(1, viewSize.height)))
+            let aspect = Float(max(0.5, (viewSize.width - 320) / max(1, viewSize.height)))
             let top = Self.screenCenter.y + Self.screenSize.y / 2 + 0.06
             let bottom = Self.machineCenter.y - Self.machineSize.y / 2 - 0.045
-            let height = max(top - bottom, Self.machineSize.x * 1.25 / aspect)
+            let height = max(top - bottom, Self.screenSize.x / aspect)
             let distance = height / (2 * tan(Self.fieldOfView / 2 * .pi / 180))
-            let center = SIMD3<Float>(Self.screenCenter.x, (top + bottom) / 2, Self.screenCenter.z)
+            // Keep the TV square and leave room beside the bezel for the stand.
+            let center = SIMD3<Float>(Self.screenCenter.x + 0.12, (top + bottom) / 2, Self.screenCenter.z)
             return ([center.x, center.y, center.z + distance], center, Self.screenCenter, 5.6)
         case .speaker:
             let amp = Self.ampCenter
@@ -259,14 +296,17 @@ final class LivingRoomScene: NSObject {
     /// What the TV shows, and whether a song is playing, which starts the party light.
     func setTV(_ content: LivingRoomTV, player: AVPlayer?, playing: Bool) {
         partyTarget = playing ? 1 : 0
+        followScreenColor(of: player?.currentItem)
         let showsPlayer = screenMaterial.diffuse.contents is AVPlayer
         guard content != tvState || (player != nil) != showsPlayer || screenMaterial.diffuse.contents == nil else { return }
         tvState = content
         switch content {
         case .off:
-            screenMaterial.lightingModel = .physicallyBased
-            screenMaterial.diffuse.contents = NSColor(red: 0.045, green: 0.05, blue: 0.048, alpha: 1)
-            screenMaterial.emission.contents = NSColor.black
+            screenMaterial.lightingModel = .constant
+            let standby = RoomTextures.standbyTube()
+            screenMaterial.diffuse.contents = standby
+            screenMaterial.emission.contents = standby
+            screenMaterial.emission.intensity = 0.42
             screenMaterial.roughness.contents = 0.06
             screenMaterial.metalness.contents = 0.0
             setDisplay(cableDisplay, "--:--", Self.amber, bright: false)
@@ -287,6 +327,46 @@ final class LivingRoomScene: NSObject {
         }
     }
 
+    private func followScreenColor(of item: AVPlayerItem?) {
+        guard item !== sampledVideo || (item == nil && frameOutput != nil) else { return }
+        if let frameOutput { sampledVideo?.remove(frameOutput) }
+        sampledVideo = item
+        frameOutput = nil
+        videoColor = neutralTVColor
+        nextColorSample = 0
+        if let item {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ])
+            item.add(output)
+            frameOutput = output
+        }
+    }
+
+    private func updateScreenColor(at time: TimeInterval, delta: Double) {
+        if time >= nextColorSample, let item = sampledVideo, let output = frameOutput {
+            nextColorSample = time + 0.35
+            let position = item.currentTime()
+            if output.hasNewPixelBuffer(forItemTime: position),
+               let pixels = output.copyPixelBuffer(forItemTime: position, itemTimeForDisplay: nil) {
+                let frame = CIImage(cvPixelBuffer: pixels)
+                let average = frame.applyingFilter("CIAreaAverage", parameters: ["inputExtent": CIVector(cgRect: frame.extent)])
+                var rgba: [UInt8] = [0, 0, 0, 0]
+                rgba.withUnsafeMutableBytes { bytes in
+                    guard let address = bytes.baseAddress else { return }
+                    screenColorContext.render(average, toBitmap: address, rowBytes: 4,
+                                              bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                              format: .RGBA8, colorSpace: screenColorSpace)
+                }
+                let color = SIMD3(Double(rgba[0]), Double(rgba[1]), Double(rgba[2])) / 255
+                // Mix in a little cool CRT light so dark cuts and saturated frames stay gentle.
+                videoColor = neutralTVColor * 0.55 + color * 0.45
+            }
+        }
+        reflectedColor += (videoColor - reflectedColor) * min(1, delta * 2.5)
+        tvLight.light?.color = NSColor(red: reflectedColor.x, green: reflectedColor.y, blue: reflectedColor.z, alpha: 1)
+    }
+
     /// Turns the knobs to the mixer's levels, from 0 to 1.
     func setKnobs(_ levels: [SpeakerKnob: Double]) {
         for (knob, level) in levels {
@@ -298,6 +378,10 @@ final class LivingRoomScene: NSObject {
     /// How loud the mic is, from 0 to 1. The speaker cones move with it.
     func setPulse(_ level: Double) {
         pulseTarget = min(max(level, 0), 1)
+    }
+
+    func setPartySwitch(_ on: Bool) {
+        partySwitchOn = on
     }
 
     // MARK: Hit testing
@@ -324,10 +408,15 @@ final class LivingRoomScene: NSObject {
         named(hits) == "songbook"
     }
 
+    /// Whether a beer on the coffee table was hit: clicking one is a 乾杯.
+    func isBeer(_ hits: [SCNHitTestResult]) -> Bool {
+        named(hits) == "beer"
+    }
+
     private func named(_ hits: [SCNHitTestResult]) -> String? {
         var node = hits.first?.node
         while let current = node {
-            if let name = current.name, name == "tv" || name == "speaker" || name == "songbook" || name.hasPrefix("knob-") { return name }
+            if let name = current.name, name == "tv" || name == "speaker" || name == "songbook" || name == "beer" || name.hasPrefix("knob-") { return name }
             node = current.parent
         }
         return nil
@@ -339,14 +428,21 @@ final class LivingRoomScene: NSObject {
     func update(at time: TimeInterval) {
         let dt = min(0.1, max(0, time - (lastTime ?? time)))
         lastTime = time
-        party += (partyTarget - party) * min(1, dt * 0.9)
+        let lightingTarget = partySwitchOn ? 1 : partyTarget * 0.28
+        party += (lightingTarget - party) * min(1, dt * 2.4)
+        let switchTarget = partySwitchOn ? 1.0 : 0.0
+        partySwitchPosition += (switchTarget - partySwitchPosition) * min(1, dt * 20)
+        partyRocker.eulerAngles.x = CGFloat((0.5 - partySwitchPosition) * 0.40)
+        partyIndicator.emission.intensity = CGFloat(0.12 + partySwitchPosition * 1.2)
         if let walk { moveCamera(walk, at: time) }
         pulse += (pulseTarget - pulse) * min(1, dt * 16)
         let p = party
+        updateScreenColor(at: time, delta: dt)
 
         switch tvState {
         case .off:
-            tvLight.light?.intensity = 0
+            tvLight.light?.intensity = 48
+            screenMaterial.diffuse.intensity = 0.55
             vcrDisplay.emission.intensity = fmod(time, 1.2) < 0.6 ? 1.2 : 0.06  // The VCR's clock blinks 12:00.
         case .youtube, .saved:
             let flicker = 0.5 * sin(time * 7.3) + 0.3 * sin(time * 13.1 + 1) + 0.2 * sin(time * 2.9)
@@ -355,17 +451,17 @@ final class LivingRoomScene: NSObject {
         }
 
         // The mirror ball turns slowly, faster and brighter while a song plays.
-        partyRig.eulerAngles.y = CGFloat(fmod(time * (0.1 + 0.22 * p), 2 * .pi))
+        partyRig.eulerAngles.y = CGFloat(fmod(time * (0.09 + 0.19 * p), 2 * .pi))
         for (index, light) in partyLights.enumerated() {
             let wobble = 0.9 + 0.1 * sin(time * (1.1 + Double(index) * 0.3))
-            light.light?.intensity = CGFloat(380 * (0.08 + 0.92 * p) * wobble)
+            light.light?.intensity = CGFloat(235 * (0.045 + 0.955 * p) * wobble)
         }
-        partyBall.emission.intensity = CGFloat(0.1 + 0.5 * p)
+        partyBall.emission.intensity = CGFloat(0.05 + 0.35 * p)
 
         // The tiny lights twinkle, each at its own pace.
         for bulb in bulbs {
             let twinkle = max(0, sin(time * bulb.speed * (1 + 0.6 * p) + bulb.phase))
-            bulb.material.emission.intensity = CGFloat(0.35 + 1.1 * twinkle * twinkle)
+            bulb.material.emission.intensity = CGFloat(0.28 + (0.42 + 0.38 * p) * twinkle * twinkle)
         }
 
         // While a song plays, an apricot and teal haze fills the room, slowly trading places.
@@ -374,22 +470,22 @@ final class LivingRoomScene: NSObject {
             let pink = (r: 0.43, g: 0.19, b: 0.12), teal = (r: 0.08, g: 0.28, b: 0.27)
             scene.fogColor = NSColor(red: (pink.r + (teal.r - pink.r) * swap) * 0.6, green: (pink.g + (teal.g - pink.g) * swap) * 0.6,
                                      blue: (pink.b + (teal.b - pink.b) * swap) * 0.6, alpha: 1)
-            scene.fogEndDistance = CGFloat(16 + 300 * pow(1 - p, 3))
+            // Keep the colored light atmospheric and leave readable contrast on the QR and equipment.
+            scene.fogEndDistance = CGFloat(145 + 900 * pow(1 - p, 2))
         } else {
             scene.fogEndDistance = 1000
         }
         for (index, haze) in hazeLights.enumerated() {
             let breathe = 0.85 + 0.15 * sin(time * 0.7 + Double(index) * 2)
             let side = index == 0 ? 1 - swap * 0.6 : 0.4 + swap * 0.6
-            haze.light?.intensity = CGFloat(300 * p * breathe * side)
+            haze.light?.intensity = CGFloat(195 * p * breathe * side)
         }
 
 
         for woofer in woofers {
             woofer.scale.z = CGFloat(1 + pulse * 1.8 + p * 0.3 * max(0, sin(time * 12.6)))
         }
-        fanBlades.eulerAngles.z -= CGFloat(dt * 16)
-        fanHead.eulerAngles.y = CGFloat(0.55 * sin(time * 0.3))
+        updateFan(delta: dt)
 
         let now = Calendar.current.dateComponents([.hour, .minute, .second], from: Date())
         let minutes = Double(now.minute ?? 0) + Double(now.second ?? 0) / 60
@@ -443,6 +539,22 @@ final class LivingRoomScene: NSObject {
             lastMachine = .some(machine)
             DispatchQueue.main.async { [weak self] in self?.onMachineRect?(machine) }
         }
+        let stand: CGRect?
+        switch arrival {
+        case .room: stand = project(joinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
+        case .tv: stand = project(tvJoinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
+        default: stand = nil
+        }
+        if lastJoinStandRect != .some(stand) {
+            lastJoinStandRect = .some(stand)
+            DispatchQueue.main.async { [weak self] in self?.onJoinStandRect?(stand) }
+        }
+        let lightSwitch = arrival == .room
+            ? project(partySwitchPlate, Self.partySwitchSize, renderer, renderSize: renderSize) : nil
+        if lastPartySwitchRect != .some(lightSwitch) {
+            lastPartySwitchRect = .some(lightSwitch)
+            DispatchQueue.main.async { [weak self] in self?.onPartySwitchRect?(lightSwitch) }
+        }
     }
 
     /// Where a flat rectangle facing the camera lands in the view, in points from the top left.
@@ -469,6 +581,17 @@ final class LivingRoomScene: NSObject {
         machineMaterial.emission.contents = image
     }
 
+    func setJoinStand(code: NSImage?, chinese: Bool, hasWeb: Bool, uncovered: Bool) {
+        guard joinStandPaper.diffuse.contents == nil || joinStandCode !== code
+            || joinStandChinese != chinese || joinStandWeb != hasWeb || joinStandUncovered != uncovered else { return }
+        joinStandCode = code
+        joinStandChinese = chinese
+        joinStandWeb = hasWeb
+        joinStandUncovered = uncovered
+        let qr = uncovered ? code?.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
+        joinStandPaper.diffuse.contents = RoomTextures.joinSign(qr: qr, chinese: chinese, hasWeb: hasWeb)
+    }
+
     // MARK: Building the room
 
     private static let amber = NSColor(red: 1, green: 0.55, blue: 0.12, alpha: 1)
@@ -480,10 +603,11 @@ final class LivingRoomScene: NSObject {
     private func build() {
         scene.background.contents = NSColor.black
         scene.lightingEnvironment.contents = RoomTextures.environment()
-        scene.lightingEnvironment.intensity = 0.45
+        scene.lightingEnvironment.intensity = 0.54
 
         buildCamera()
         buildShell()
+        buildPartySwitch()
         buildWindow()
         buildHallway()
         buildCabinet()
@@ -505,12 +629,12 @@ final class LivingRoomScene: NSObject {
         camera.wantsExposureAdaptation = false
         camera.exposureOffset = -1.1
         camera.averageGray = 0.18
-        camera.whitePoint = 1.6
-        camera.bloomIntensity = 0.45
+        camera.whitePoint = 1.9
+        camera.bloomIntensity = 0.30
         camera.bloomThreshold = 0.85
         camera.bloomBlurRadius = 14
-        camera.screenSpaceAmbientOcclusionIntensity = 1.5
-        camera.screenSpaceAmbientOcclusionRadius = 0.3
+        camera.screenSpaceAmbientOcclusionIntensity = 1.23
+        camera.screenSpaceAmbientOcclusionRadius = 0.19
         camera.screenSpaceAmbientOcclusionNormalThreshold = 0.3
         camera.screenSpaceAmbientOcclusionDepthThreshold = 0.2
         camera.wantsDepthOfField = true
@@ -527,13 +651,17 @@ final class LivingRoomScene: NSObject {
         let midZ = (Self.front + Self.back) / 2
 
         // Lacquered teak floorboards, running from the TV wall to the sofa.
-        add(plane(width, depth, surface("floorwood", repeats: (width / 1.8, depth / 1.8), normal: 0.5, lacquer: 0.3)), at: (0, 0, midZ), euler: (-.pi / 2, 0, 0))
+        let floor = surface("floorwood", repeats: (width / 1.8, depth / 1.8), rough: 0.48, normal: 0.30, lacquer: 0.16)
+        floor.clearCoatRoughness.contents = 0.36
+        add(plane(width, depth, floor), at: (0, 0, midZ), euler: (-.pi / 2, 0, 0))
 
         let paint = { (w: Double, h: Double) in self.surface("paint", repeats: (w / 2, h / 2), normal: 0.5, twoSided: true) }
         let h = Self.ceiling
         // Back wall, front wall and ceiling.
         let wallpaper = paint(width, h)
         wallpaper.diffuse.contents = RoomTextures.leafWallpaper()
+        wallpaper.roughness.contents = 0.88
+        wallpaper.normal.intensity = 0.18
         wallpaper.diffuse.contentsTransform = SCNMatrix4MakeScale(CGFloat(width / 0.85), CGFloat(h / 0.85), 1)
         add(plane(width, h, wallpaper), at: (0, h / 2, Self.back))
         add(plane(width, h, paint(width, h)), at: (0, h / 2, Self.front), euler: (0, .pi, 0))
@@ -600,7 +728,33 @@ final class LivingRoomScene: NSObject {
         clockMinute.position.z = 0.024
         clock.addChildNode(clockHour)
         clock.addChildNode(clockMinute)
-        add(clock, at: (-0.15, 2.02, Self.back + 0.02))
+        add(clock, at: (-0.12, 1.91, Self.back + 0.02))
+    }
+
+    private func buildPartySwitch() {
+        let cream = matte(NSColor(red: 0.83, green: 0.79, blue: 0.65, alpha: 1), rough: 0.54)
+        let rockerPlastic = matte(NSColor(red: 0.89, green: 0.84, blue: 0.69, alpha: 1), rough: 0.43)
+        let dark = matte(NSColor(red: 0.22, green: 0.19, blue: 0.15, alpha: 1), rough: 0.72)
+        let screw = matte(NSColor(white: 0.5, alpha: 1), rough: 0.43, metal: 0.61)
+        let w = Double(Self.partySwitchSize.x), h = Double(Self.partySwitchSize.y)
+        partySwitchPlate.name = "party-light-switch"
+        partySwitchPlate.addChildNode(box(w, h, 0.018, chamfer: 0.008, cream))
+        partySwitchPlate.addChildNode(at(box(0.070, 0.083, 0.003, chamfer: 0.007, dark), (0, -0.011, 0.010)))
+        partyRocker.name = "party-light-rocker"
+        partyRocker.addChildNode(box(0.061, 0.075, 0.012, chamfer: 0.005, rockerPlastic))
+        partySwitchPlate.addChildNode(at(partyRocker, (0, -0.011, 0.019)))
+        for x in [-0.055, 0.055] {
+            let fastener = cylinder(0.0055, 0.002, screw, segments: 16)
+            partySwitchPlate.addChildNode(at(fastener, (x, -0.063, 0.0105), euler: (.pi / 2, 0, 0)))
+            partySwitchPlate.addChildNode(at(box(0.006, 0.0009, 0.0008, dark), (x, -0.063, 0.012), euler: (0, 0, 0.32)))
+        }
+        let sign = matte(RoomTextures.partySwitchLabel(), rough: 0.70)
+        partySwitchPlate.addChildNode(at(plane(0.123, 0.035, sign), (0, 0.058, 0.010)))
+        partyIndicator.lightingModel = .constant
+        partyIndicator.diffuse.contents = NSColor(red: 0.22, green: 0.09, blue: 0.027, alpha: 1)
+        partyIndicator.emission.contents = Self.amber
+        partySwitchPlate.addChildNode(at(sphere(0.0037, partyIndicator), (0, -0.069, 0.010)))
+        add(partySwitchPlate, at: (1.56, 1.34, Self.back + 0.013))
     }
 
     /// A piece of side wall at `x`, from z to z and bottom to top, facing into the room.
@@ -854,7 +1008,15 @@ final class LivingRoomScene: NSObject {
 
         // Two corded mics wait on the cabinet top, next to the TV.
         mic(at: (0.55, 0.47 + 0.02, z + 0.08), turn: 0.3)
-        mic(at: (0.62, 0.47 + 0.02, z + 0.0), turn: -0.15)
+        mic(at: (0.66, 0.47 + 0.02, z + 0.13), turn: -0.15)
+        let cables: [[SIMD3<Float>]] = [
+            [[0.628, 0.49, -2.160], [0.662, 0.477, -2.153], [0.727, 0.474, -2.193],
+             [0.752, 0.474, -2.267], [0.733, 0.475, -2.343], [0.757, 0.472, -2.423]],
+            [[0.741, 0.490, -2.148], [0.765, 0.477, -2.185], [0.776, 0.474, -2.278],
+             [0.779, 0.474, -2.375], [0.791, 0.470, -2.436]],
+        ]
+        add(wireBundle(cables, radius: 0.0026, material: rubber))
+        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.66, 0.47, -2.255), yaw: -0.22)
     }
 
     private func mic(at p: (Double, Double, Double), turn: Double) {
@@ -1158,144 +1320,428 @@ final class LivingRoomScene: NSObject {
 
         let top = 0.41
         let x0 = -0.2, z0 = 0.3
-        // The flowered thermos.
-        let thermos = SCNNode()
-        let body = SCNMaterial()
-        body.lightingModel = .physicallyBased
-        body.diffuse.contents = RoomTextures.thermos()
-        body.roughness.contents = 0.3
-        thermos.addChildNode(at(SCNNode(geometry: { let g = SCNCylinder(radius: 0.085, height: 0.25); g.firstMaterial = body; return g }()), (0, 0.125, 0)))
-        let cap = matte(NSColor(red: 0.78, green: 0.76, blue: 0.7, alpha: 1), rough: 0.35)
-        thermos.addChildNode(at(SCNNode(geometry: { let g = SCNCone(topRadius: 0.06, bottomRadius: 0.085, height: 0.04); g.firstMaterial = cap; return g }()), (0, 0.27, 0)))
-        thermos.addChildNode(at(cylinder(0.055, 0.05, cap), (0, 0.315, 0)))
-        thermos.addChildNode(at(box(0.05, 0.02, 0.06, chamfer: 0.008, cap), (0, 0.34, 0.03)))
-        thermos.addChildNode(at(box(0.025, 0.02, 0.06, cap), (0, 0.3, -0.085)))
-        let handle = SCNNode(geometry: SCNTorus(ringRadius: 0.07, pipeRadius: 0.007))
-        handle.geometry?.firstMaterial = cap
-        handle.eulerAngles.z = .pi / 2
-        handle.position.y = 0.3
-        thermos.addChildNode(handle)
-        add(thermos, at: (x0 - 0.36, top, z0 - 0.13))
+        buildJoinStand(joinStand, face: joinStandFace, at: (x0 - 0.20, top, z0 - 0.24), yaw: 0.40)
+        buildTeaTray(at: (x0 + 0.02, top, z0 - 0.10))
+        buildSongBook(at: (x0 - 0.18, top, z0 + 0.065))
+        buildTableRemote(at: (x0 + 0.03, top, z0 + 0.09))
+        buildTissues(at: (x0 + 0.29, top, z0 - 0.19))
+        buildSnacks(at: (x0 + 0.245, top, z0 - 0.038))
+        buildBeer(at: (x0 + 0.46, top, z0 - 0.13))
+        buildBeerCan(at: (x0 + 0.45, top, z0 + 0.10))
+    }
 
-        // Tea cups on a tray.
-        let tray = box(0.26, 0.015, 0.17, chamfer: 0.005, matte(NSColor(red: 0.5, green: 0.12, blue: 0.08, alpha: 1), rough: 0.3))
-        add(tray, at: (x0 + 0.08, top + 0.0075, z0 - 0.08), euler: (0, 0.2, 0))
-        let porcelain = matte(NSColor(red: 0.9, green: 0.9, blue: 0.86, alpha: 1), rough: 0.2)
-        for (dx, dz) in [(0.0, 0.0), (0.07, 0.03), (0.04, -0.045)] {
-            add(cylinder(0.026, 0.042, porcelain), at: (x0 + 0.04 + dx, top + 0.036, z0 - 0.08 + dz))
+    private func buildTeaTray(at center: (Double, Double, Double)) {
+        let tray = SCNNode()
+        let lacquer = surface("wood", repeats: (2, 1), tint: NSColor(red: 0.55, green: 0.25, blue: 0.18, alpha: 1),
+                              rough: 0.35, lacquer: 0.45)
+        tray.addChildNode(at(box(0.235, 0.008, 0.145, chamfer: 0.006, lacquer), (0, 0.004, 0)))
+        for side in [-1.0, 1.0] {
+            tray.addChildNode(at(box(0.229, 0.009, 0.006, chamfer: 0.002, lacquer), (0, 0.010, side * 0.068)))
+            tray.addChildNode(at(box(0.006, 0.009, 0.133, chamfer: 0.002, lacquer), (side * 0.113, 0.010, 0)))
         }
+        let glaze = matte(NSColor(red: 0.83, green: 0.80, blue: 0.67, alpha: 1), rough: 0.27)
+        glaze.clearCoat.contents = 0.48
+        let band = matte(NSColor(red: 0.18, green: 0.35, blue: 0.32, alpha: 1), rough: 0.32)
+        let tea = matte(NSColor(red: 0.35, green: 0.16, blue: 0.044, alpha: 1), rough: 0.25)
+        let cupProfile: [(Double, Double)] = [
+            (0, 0.002), (0.013, 0.002), (0.016, 0.004), (0.018, 0.009), (0.022, 0.021),
+            (0.027, 0.036), (0.028, 0.040), (0.026, 0.041), (0.025, 0.039),
+            (0.020, 0.024), (0.013, 0.012), (0, 0.011),
+        ]
+        for (x, z, fill) in [(-0.051, 0.018, 0.031), (0.043, -0.016, 0.023)] {
+            let cup = SCNNode()
+            cup.addChildNode(turnedPiece(cupProfile, material: glaze))
+            cup.addChildNode(at(cylinder(0.013, 0.003, glaze), (0, 0.0015, 0)))
+            let rim = SCNTorus(ringRadius: 0.0268, pipeRadius: 0.0008)
+            rim.firstMaterial = band
+            cup.addChildNode(at(SCNNode(geometry: rim), (0, 0.039, 0)))
+            let teaRadius = 0.020 + (fill - 0.024) * 0.33
+            cup.addChildNode(at(cylinder(teaRadius, 0.002, tea), (0, fill, 0)))
+            tray.addChildNode(at(cup, (x, 0.008, z)))
+        }
+        add(tray, at: center, euler: (0, 0.20, 0))
+    }
 
-        // The song book, remotes, a tissue box and two empty beers.
-        let cover = matte(RoomTextures.songBook(), rough: 0.5)
-        let pages = matte(NSColor(red: 0.85, green: 0.83, blue: 0.76, alpha: 1), rough: 0.9)
-        let book = SCNBox(width: 0.22, height: 0.055, length: 0.3, chamferRadius: 0.004)
-        book.materials = [pages, pages, pages, pages, cover, pages]
-        let songBook = SCNNode(geometry: book)
+    private func buildSongBook(at center: (Double, Double, Double)) {
+        let songBook = SCNNode()
         songBook.name = "songbook"
-        add(songBook, at: (x0 - 0.25, top + 0.0275, z0 + 0.04), euler: (0, -0.35, 0))
-        let plastic = matte(NSColor(white: 0.1, alpha: 1), rough: 0.4)
-        add(box(0.05, 0.022, 0.19, chamfer: 0.006, plastic), at: (x0 - 0.02, top + 0.011, z0 + 0.12), euler: (0, 0.5, 0))
-        add(box(0.048, 0.02, 0.17, chamfer: 0.006, matte(NSColor(white: 0.55, alpha: 1), rough: 0.4)), at: (x0 + 0.08, top + 0.01, z0 + 0.15), euler: (0, -0.2, 0))
-        let tissues = box(0.24, 0.1, 0.13, chamfer: 0.02,
-                          surface("knit", repeats: (2, 1), tint: NSColor(red: 0.85, green: 0.6, blue: 0.62, alpha: 1), rough: 0.95))
-        add(tissues, at: (x0 + 0.34, top + 0.05, z0 - 0.15), euler: (0, -0.15, 0))
-        add(box(0.06, 0.05, 0.05, chamfer: 0.02, matte(NSColor(white: 0.95, alpha: 1), rough: 0.9)), at: (x0 + 0.34, top + 0.11, z0 - 0.15))
-        bottle(at: (x0 + 0.42, top, z0 + 0.05))
-        bottle(at: (x0 + 0.47, top, z0 + 0.14))
-        let cupGlass = SCNMaterial()
-        cupGlass.lightingModel = .physicallyBased
-        cupGlass.diffuse.contents = NSColor(red: 0.8, green: 0.82, blue: 0.8, alpha: 1)
-        cupGlass.transparency = 0.25
-        cupGlass.roughness.contents = 0.05
-        cupGlass.blendMode = .alpha
-        add(cylinder(0.03, 0.09, cupGlass), at: (x0 + 0.3, top + 0.045, z0 + 0.12))
-
-        // Two cans of beer, and peanuts on a plate.
-        let wrap = matte(RoomTextures.beerCan(), rough: 0.35, metal: 0.5)
-        let lid = matte(NSColor(white: 0.75, alpha: 1), rough: 0.3, metal: 1)
-        for (dx, dz, turn) in [(0.5, -0.04, 0.4), (-0.16, -0.2, 2.1)] {
-            let can = SCNCylinder(radius: 0.033, height: 0.122)
-            can.radialSegmentCount = 24
-            can.materials = [wrap, lid, lid]
-            add(SCNNode(geometry: can), at: (x0 + dx, top + 0.061, z0 + dz), euler: (0, turn, 0))
+        let cover = matte(RoomTextures.songBook(), rough: 0.55)
+        let cloth = surface("cloth", repeats: (2, 1), tint: NSColor(red: 0.46, green: 0.095, blue: 0.075, alpha: 1),
+                            rough: 0.75)
+        let paper = matte(NSColor(red: 0.79, green: 0.74, blue: 0.61, alpha: 1), rough: 0.91)
+        let crease = matte(NSColor(red: 0.54, green: 0.49, blue: 0.35, alpha: 1), rough: 0.92)
+        songBook.addChildNode(at(box(0.218, 0.004, 0.282, chamfer: 0.0016, cloth), (0, 0.002, 0)))
+        songBook.addChildNode(at(box(0.206, 0.016, 0.269, chamfer: 0.0015, paper), (0.002, 0.012, 0)))
+        songBook.addChildNode(at(box(0.010, 0.023, 0.282, chamfer: 0.002, cloth), (-0.105, 0.0115, 0)))
+        let top = SCNBox(width: 0.218, height: 0.004, length: 0.282, chamferRadius: 0.0016)
+        top.materials = [cloth, cloth, cloth, cloth, cover, cloth]
+        songBook.addChildNode(at(SCNNode(geometry: top), (0, 0.022, 0)))
+        for n in 0..<4 {
+            songBook.addChildNode(at(box(0.195, 0.00035, 0.001, crease), (0.004, 0.007 + Double(n) * 0.003, 0.1346)))
         }
-        add(cylinder(0.075, 0.01, porcelain), at: (x0 + 0.19, top + 0.005, z0 + 0.065))
-        let shell = matte(NSColor(red: 0.62, green: 0.4, blue: 0.22, alpha: 1), rough: 0.8)
-        for i in 0..<26 {
-            let a = Double(i) * 2.399, r = 0.052 * sqrt(Double(i) / 26)
-            let nut = sphere(0.009, shell)
-            nut.scale = SCNVector3(1.7, 0.9, 1)
-            nut.castsShadow = false
-            add(nut, at: (x0 + 0.19 + r * cos(a), top + 0.014 + (i % 3 == 0 ? 0.008 : 0), z0 + 0.065 + r * sin(a)), euler: (0, a * 1.7, 0))
+        add(songBook, at: center, euler: (0, -0.28, 0))
+    }
+
+    private func buildTableRemote(at center: (Double, Double, Double)) {
+        let remote = SCNNode()
+        let plastic = matte(NSColor(red: 0.11, green: 0.12, blue: 0.12, alpha: 1), rough: 0.45)
+        let rubber = matte(NSColor(white: 0.24, alpha: 1), rough: 0.8)
+        let amber = matte(NSColor(red: 0.62, green: 0.40, blue: 0.20, alpha: 1), rough: 0.7)
+        remote.addChildNode(at(box(0.050, 0.016, 0.144, chamfer: 0.006, plastic), (0, 0.008, 0)))
+        remote.addChildNode(at(box(0.032, 0.006, 0.007, chamfer: 0.002,
+                                   matte(NSColor(red: 0.14, green: 0.025, blue: 0.022, alpha: 1), rough: 0.19)),
+                               (0, 0.009, -0.073)))
+        for row in 0..<4 {
+            for column in -1...1 {
+                let material = row == 0 && column == -1 ? amber : rubber
+                remote.addChildNode(at(box(0.008, 0.0028, 0.008, chamfer: 0.001, material),
+                                       (Double(column) * 0.011, 0.017, -0.042 + Double(row) * 0.016)))
+            }
+        }
+        remote.addChildNode(at(box(0.026, 0.003, 0.011, chamfer: 0.001, rubber), (0, 0.017, 0.036)))
+        add(remote, at: center, euler: (0, 0.36, 0))
+    }
+
+    private func buildTissues(at center: (Double, Double, Double)) {
+        let holder = SCNNode()
+        let paper = matte(NSColor(red: 0.69, green: 0.73, blue: 0.65, alpha: 1), rough: 0.88)
+        let print = matte(RoomTextures.tissueLabel(), rough: 0.82)
+        let carton = SCNBox(width: 0.183, height: 0.067, length: 0.108, chamferRadius: 0.003)
+        carton.materials = [print, paper, paper, paper, paper, paper]
+        holder.addChildNode(at(SCNNode(geometry: carton), (0, 0.0335, 0)))
+        let opening = SCNPlane(width: 0.108, height: 0.020)
+        opening.cornerRadius = 0.009
+        opening.firstMaterial = matte(NSColor(red: 0.12, green: 0.16, blue: 0.13, alpha: 1), rough: 0.95)
+        holder.addChildNode(at(SCNNode(geometry: opening), (0, 0.0675, 0), euler: (-.pi / 2, 0, 0)))
+        let thinPaper = matte(NSColor(red: 0.91, green: 0.88, blue: 0.79, alpha: 1), rough: 0.97)
+        thinPaper.isDoubleSided = true
+        let folded = Self.drape(width: 0.094, height: 0.045, folds: 1.5, depth: 0.009, material: thinPaper)
+        holder.addChildNode(at(SCNNode(geometry: folded), (0, 0.0675, 0), euler: (-0.48, 0.05, -0.13)))
+        add(holder, at: center, euler: (0, 0.17, 0))
+    }
+
+    private func buildSnacks(at center: (Double, Double, Double)) {
+        let snack = SCNNode()
+        let glaze = matte(NSColor(red: 0.78, green: 0.80, blue: 0.70, alpha: 1), rough: 0.26)
+        let dish: [(Double, Double)] = [
+            (0, 0.002), (0.048, 0.002), (0.061, 0.006), (0.072, 0.014),
+            (0.075, 0.018), (0.072, 0.020), (0.065, 0.015), (0.050, 0.010), (0, 0.010),
+        ]
+        snack.addChildNode(turnedPiece(dish, material: glaze))
+        let shellColors = [
+            NSColor(red: 0.66, green: 0.40, blue: 0.19, alpha: 1),
+            NSColor(red: 0.53, green: 0.29, blue: 0.13, alpha: 1),
+            NSColor(red: 0.73, green: 0.53, blue: 0.28, alpha: 1),
+        ].map { matte($0, rough: 0.89) }
+        for i in 0..<16 {
+            let angle = Double(i) * 2.399, radius = 0.052 * sqrt(Double(i) / 16)
+            let pair = SCNNode()
+            for (offset, size) in [(-0.004, 0.0054), (0.004, 0.0046)] {
+                let geometry = SCNSphere(radius: size)
+                geometry.segmentCount = 12
+                geometry.firstMaterial = shellColors[i % shellColors.count]
+                let half = SCNNode(geometry: geometry)
+                half.scale = SCNVector3(1.3, 0.72, 1)
+                pair.addChildNode(at(half, (offset, 0, 0)))
+            }
+            snack.addChildNode(at(pair, (radius * cos(angle), 0.015 + Double(i % 3) * 0.002, radius * sin(angle)),
+                                  euler: (0, angle * 1.3, 0)))
+        }
+        add(snack, at: center)
+    }
+
+    private func buildBeer(at center: (Double, Double, Double)) {
+        let bottle = SCNNode()
+        bottle.name = "beer"
+        let glass = matte(NSColor(red: 0.13, green: 0.24, blue: 0.09, alpha: 1), rough: 0.2)
+        glass.clearCoat.contents = 0.8
+        glass.clearCoatRoughness.contents = 0.09
+        let profile: [(Double, Double)] = [
+            (0, 0.002), (0.025, 0.002), (0.030, 0.008), (0.031, 0.018), (0.031, 0.128),
+            (0.030, 0.142), (0.026, 0.155), (0.019, 0.170), (0.013, 0.191), (0.012, 0.218),
+            (0.012, 0.239), (0.014, 0.243), (0.014, 0.250), (0.010, 0.251), (0.010, 0.241),
+        ]
+        bottle.addChildNode(turnedPiece(profile, material: glass))
+        let label = matte(RoomTextures.beerLabel(), rough: 0.65)
+        let wrap = turnedPiece([(0.03135, 0.045), (0.03135, 0.115)], material: label)
+        wrap.eulerAngles.y = -.pi / 3
+        bottle.addChildNode(wrap)
+        let opening = matte(NSColor(red: 0.055, green: 0.085, blue: 0.044, alpha: 1), rough: 0.4)
+        bottle.addChildNode(at(cylinder(0.010, 0.001, opening), (0, 0.239, 0)))
+        add(bottle, at: center, euler: (0, 0.16, 0))
+    }
+
+    private func buildBeerCan(at center: (Double, Double, Double)) {
+        let can = SCNNode()
+        can.name = "beer"
+        let wrap = matte(RoomTextures.beerCan(), rough: 0.33, metal: 0.23)
+        let aluminum = matte(NSColor(white: 0.64, alpha: 1), rough: 0.31, metal: 0.65)
+        let silhouette: [(Double, Double)] = [
+            (0.025, 0.003), (0.031, 0.009), (0.032, 0.016), (0.032, 0.104), (0.029, 0.112),
+            (0.028, 0.120),
+        ]
+        can.addChildNode(turnedPiece(silhouette, material: wrap))
+        can.addChildNode(at(cylinder(0.026, 0.002, aluminum), (0, 0.118, 0)))
+        for (height, radius) in [(0.004, 0.0255), (0.121, 0.027)] {
+            let rolled = SCNTorus(ringRadius: radius, pipeRadius: 0.0015)
+            rolled.firstMaterial = aluminum
+            can.addChildNode(at(SCNNode(geometry: rolled), (0, height, 0)))
+        }
+        let hole = SCNPlane(width: 0.014, height: 0.011)
+        hole.cornerRadius = 0.004
+        hole.firstMaterial = matte(NSColor(white: 0.07, alpha: 1), rough: 0.57)
+        can.addChildNode(at(SCNNode(geometry: hole), (0, 0.1195, 0.012), euler: (-.pi / 2, 0, 0)))
+        let pull = SCNTorus(ringRadius: 0.0058, pipeRadius: 0.0013)
+        pull.firstMaterial = aluminum
+        let tab = SCNNode(geometry: pull)
+        tab.scale.z = 1.27
+        can.addChildNode(at(tab, (0, 0.122, -0.009)))
+        add(can, at: center, euler: (0, 0.8, 0))
+    }
+
+    /// Revolves a cross-section from the bottom, up the outside and back down the inside.
+    private func turnedPiece(_ profile: [(radius: Double, height: Double)], material: SCNMaterial) -> SCNNode {
+        let segments = 36
+        let bottom = profile.first!.height
+        let height = max(0.001, profile.map(\.height).max()! - bottom)
+        var vertices: [SCNVector3] = [], normals: [SCNVector3] = [], uv: [CGPoint] = [], indices: [Int32] = []
+        for (row, point) in profile.enumerated() {
+            let previous = profile[max(0, row - 1)], next = profile[min(row + 1, profile.count - 1)]
+            let dr = next.radius - previous.radius, dy = next.height - previous.height
+            let length = max(0.00001, hypot(dr, dy))
+            for column in 0...segments {
+                let u = Double(column) / Double(segments)
+                let theta = u * 2 * Double.pi
+                let x = cos(theta), z = sin(theta)
+                vertices.append(SCNVector3(point.radius * x, point.height, point.radius * z))
+                normals.append(SCNVector3(dy * x / length, -dr / length, dy * z / length))
+                uv.append(CGPoint(x: u, y: 1 - (point.height - bottom) / height))
+                if row < profile.count - 1, column < segments {
+                    let a = Int32(vertices.count - 1), c = a + Int32(segments + 1)
+                    indices += [a, c, a + 1, a + 1, c, c + 1]
+                }
+            }
+        }
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: normals),
+                                             SCNGeometrySource(textureCoordinates: uv)],
+                                   elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+        geometry.firstMaterial = material
+        return SCNNode(geometry: geometry)
+    }
+
+    private func buildJoinStand(_ stand: SCNNode, face: SCNNode, at center: (Double, Double, Double), yaw: Double) {
+        let acrylic = matte(NSColor(red: 0.48, green: 0.75, blue: 0.71, alpha: 1), rough: 0.16)
+        acrylic.transparency = 0.68
+        acrylic.clearCoat.contents = 1.0
+        acrylic.clearCoatRoughness.contents = 0.12
+        let w = Double(Self.joinStandSize.x), h = Double(Self.joinStandSize.y)
+        let base = box(w + 0.028, 0.015, 0.105, chamfer: 0.004, acrylic)
+        stand.addChildNode(at(base, (0, 0.0075, -0.010)))
+        let upright = SCNNode()
+        upright.addChildNode(box(w + 0.018, h + 0.014, 0.012, chamfer: 0.004, acrylic))
+        joinStandPaper.lightingModel = .constant
+        joinStandPaper.diffuse.magnificationFilter = .nearest
+        joinStandPaper.diffuse.minificationFilter = .nearest
+        face.geometry = SCNPlane(width: w, height: h)
+        face.geometry?.firstMaterial = joinStandPaper
+        face.position.z = 0.0065
+        upright.addChildNode(face)
+        stand.addChildNode(at(upright, (0, h / 2 + 0.021, -0.014), euler: (-0.17, 0, 0)))
+        add(stand, at: center, euler: (0, yaw, 0))
+    }
+
+    private func buildFloorFan() {
+        let fan = SCNNode()
+        fan.name = "floor-fan"
+        let cream = matte(NSColor(red: 0.76, green: 0.73, blue: 0.63, alpha: 1), rough: 0.47)
+        let gray = matte(NSColor(red: 0.20, green: 0.25, blue: 0.24, alpha: 1), rough: 0.64)
+        let rubber = matte(NSColor(white: 0.12, alpha: 1), rough: 0.91)
+        let chrome = surface("metal", repeats: (1, 1), tint: NSColor(white: 0.78, alpha: 1), rough: 0.3, metal: 0.74)
+
+        fan.addChildNode(turnedPiece([
+            (0.150, 0.006), (0.185, 0.007), (0.195, 0.013), (0.194, 0.024),
+            (0.181, 0.038), (0.144, 0.049), (0.067, 0.060), (0.036, 0.067), (0, 0.067),
+        ], material: cream))
+        for angle in [0.0, 2 * Double.pi / 3, 4 * Double.pi / 3] {
+            fan.addChildNode(at(cylinder(0.026, 0.006, rubber), (cos(angle) * 0.135, 0.003, sin(angle) * 0.135)))
+        }
+        for number in 0..<4 {
+            let button = box(0.021, 0.010, 0.027, chamfer: 0.003, number == 0 ? gray : cream)
+            fan.addChildNode(at(button, (Double(number) * 0.027 - 0.04, 0.051, 0.108), euler: (0.16, 0, 0)))
+        }
+        fan.addChildNode(at(cylinder(0.039, 0.068, cream), (0, 0.088, 0)))
+        fan.addChildNode(at(cylinder(0.020, 0.54, cream), (0, 0.368, 0)))
+        fan.addChildNode(at(cylinder(0.025, 0.046, gray), (0, 0.624, 0)))
+        fan.addChildNode(at(cylinder(0.014, 0.35, chrome), (0, 0.815, 0)))
+        fan.addChildNode(at(cylinder(0.029, 0.085, cream), (0, 0.997, 0)))
+        fan.addChildNode(at(sphere(0.029, gray), (0, 1.045, 0)))
+
+        // The whole cage and motor turn on the neck. The spindle alone drives the rotor.
+        fanHead.name = "fan-head"
+        fanHead.position = SCNVector3(0, 1.080, 0.010)
+        let motor = SCNNode()
+        motor.addChildNode(turnedPiece([
+            (0, 0.001), (0.047, 0.001), (0.054, 0.010), (0.058, 0.028),
+            (0.058, 0.093), (0.051, 0.108), (0.037, 0.116), (0, 0.116),
+        ], material: cream))
+        for index in 0..<18 {
+            let angle = Double(index) * 2 * .pi / 18
+            motor.addChildNode(at(box(0.004, 0.046, 0.0015, chamfer: 0.0005, gray),
+                                  (0.058 * sin(angle), 0.065, 0.058 * cos(angle)), euler: (0, angle, 0)))
+        }
+        fanHead.addChildNode(at(motor, (0, 0, -0.146), euler: (.pi / 2, 0, 0)))
+        fanHead.addChildNode(at(cylinder(0.009, 0.022, gray), (0, 0.055, -0.110)))
+
+        let wire = matte(NSColor(red: 0.62, green: 0.65, blue: 0.60, alpha: 1), rough: 0.48, metal: 0.56)
+        let cageRadius = 0.209
+        for front in [false, true] {
+            let cage = makeFanGuard(radius: cageRadius, front: front, material: wire)
+            fanHead.addChildNode(cage)
+        }
+        let seam = SCNTorus(ringRadius: cageRadius, pipeRadius: 0.0042)
+        seam.ringSegmentCount = 80
+        seam.firstMaterial = cream
+        fanHead.addChildNode(at(SCNNode(geometry: seam), (0, 0, 0.006), euler: (.pi / 2, 0, 0)))
+        for i in 0..<4 {
+            let angle = Double(i) * .pi / 2 + .pi / 4
+            fanHead.addChildNode(at(box(0.009, 0.020, 0.028, chamfer: 0.002, gray),
+                                    (cageRadius * cos(angle), cageRadius * sin(angle), 0.005), euler: (0, 0, angle)))
+        }
+
+        let blade = matte(NSColor(red: 0.26, green: 0.49, blue: 0.60, alpha: 1), rough: 0.36)
+        fanBlades.name = "fan-rotor"
+        blade.clearCoat.contents = 0.27
+        for i in 0..<3 {
+            let outline = NSBezierPath()
+            outline.move(to: CGPoint(x: 0.024, y: -0.009))
+            outline.curve(to: CGPoint(x: 0.160, y: -0.029),
+                          controlPoint1: CGPoint(x: 0.061, y: -0.040), controlPoint2: CGPoint(x: 0.122, y: -0.053))
+            outline.curve(to: CGPoint(x: 0.176, y: 0.029),
+                          controlPoint1: CGPoint(x: 0.174, y: -0.021), controlPoint2: CGPoint(x: 0.180, y: 0.003))
+            outline.curve(to: CGPoint(x: 0.026, y: 0.010),
+                          controlPoint1: CGPoint(x: 0.174, y: 0.060), controlPoint2: CGPoint(x: 0.069, y: 0.033))
+            outline.close()
+            outline.flatness = 0.001
+            let shape = SCNShape(path: outline, extrusionDepth: 0.003)
+            shape.chamferRadius = 0.001
+            shape.firstMaterial = blade
+            let pivot = SCNNode()
+            let paddle = SCNNode(geometry: shape)
+            paddle.eulerAngles.x = 0.31
+            paddle.castsShadow = false
+            pivot.addChildNode(paddle)
+            pivot.eulerAngles.z = Double(i) * 2 * .pi / 3
+            fanBlades.addChildNode(pivot)
+        }
+        fanBlades.position.z = 0.009
+        fanHead.addChildNode(fanBlades)
+
+        // At running speed the exposure blends the three paddles into a translucent sweep.
+        let blur = SCNMaterial()
+        blur.lightingModel = .constant
+        blur.diffuse.contents = RoomTextures.fanRotorSweep()
+        blur.blendMode = .alpha
+        blur.writesToDepthBuffer = false
+        let sweepPlane = SCNPlane(width: 0.365, height: 0.365)
+        sweepPlane.firstMaterial = blur
+        fanSweep.geometry = sweepPlane
+        fanSweep.name = "fan-rotor-sweep"
+        fanSweep.opacity = 0
+        fanSweep.castsShadow = false
+        fanSweep.position.z = 0.008
+        fanHead.addChildNode(fanSweep)
+
+        // Fixed badge on the guard; the spindle and its cap sit behind it.
+        fanHead.addChildNode(at(cylinder(0.027, 0.025, cream), (0, 0, 0.018), euler: (.pi / 2, 0, 0)))
+        fanHead.addChildNode(at(cylinder(0.033, 0.006, cream), (0, 0, 0.076), euler: (.pi / 2, 0, 0)))
+        fanHead.addChildNode(at(cylinder(0.022, 0.002, gray), (0, 0, 0.080), euler: (.pi / 2, 0, 0)))
+        fan.addChildNode(fanHead)
+        fan.eulerAngles.y = 0.24
+        add(fan, at: (-1.95, 0, -1.90))
+
+        let powerCord: [SIMD3<Float>] = [
+            [-1.984, 0.018, -2.058], [-2.00, 0.009, -2.14], [-2.063, 0.007, -2.20],
+            [-2.102, 0.007, -2.26], [-2.09, 0.008, -2.34], [-2.025, 0.012, -2.40],
+            [-1.94, 0.038, -2.465], [-1.89, 0.095, -2.476], [-1.89, 0.203, -2.477],
+        ]
+        add(wireBundle([powerCord], radius: 0.0033, material: rubber))
+        let outlet = box(0.071, 0.112, 0.010, chamfer: 0.003, cream)
+        add(outlet, at: (-1.89, 0.204, Self.back + 0.012))
+        add(box(0.024, 0.018, 0.017, chamfer: 0.002, gray), at: (-1.89, 0.223, Self.back + 0.025))
+        for x in [-1.901, -1.880] {
+            add(box(0.003, 0.009, 0.0008, gray), at: (x, 0.177, Self.back + 0.0175))
         }
     }
 
-    private func bottle(at p: (Double, Double, Double)) {
-        let glass = SCNMaterial()
-        glass.lightingModel = .physicallyBased
-        glass.diffuse.contents = NSColor(red: 0.08, green: 0.26, blue: 0.1, alpha: 1)
-        glass.roughness.contents = 0.08
-        glass.transparency = 0.8
-        glass.blendMode = .alpha
-        let node = SCNNode()
-        node.addChildNode(at(cylinder(0.032, 0.17, glass), (0, 0.085, 0)))
-        node.addChildNode(at(SCNNode(geometry: { let g = SCNCone(topRadius: 0.013, bottomRadius: 0.032, height: 0.055); g.firstMaterial = glass; return g }()), (0, 0.197, 0)))
-        node.addChildNode(at(cylinder(0.013, 0.07, glass), (0, 0.26, 0)))
-        node.addChildNode(at(cylinder(0.0145, 0.01, matte(NSColor(red: 0.8, green: 0.68, blue: 0.3, alpha: 1), rough: 0.3, metal: 0.8)), (0, 0.297, 0)))
-        let label = SCNMaterial()
-        label.lightingModel = .physicallyBased
-        label.diffuse.contents = RoomTextures.beerLabel()
-        label.roughness.contents = 0.6
-        node.addChildNode(at(SCNNode(geometry: { let g = SCNCylinder(radius: 0.0325, height: 0.075); g.firstMaterial = label; return g }()), (0, 0.08, 0)))
-        add(node, at: p)
+    private func makeFanGuard(radius: Double, front: Bool, material: SCNMaterial) -> SCNNode {
+        func depth(at r: Double) -> Double {
+            let slope = pow(r / radius, 2.4)
+            return front ? 0.074 - 0.067 * slope : -0.052 + 0.056 * slope
+        }
+        let guardNode = SCNNode()
+        let spokes = (0..<36).map { spoke in
+            let angle = Double(spoke) * 2 * .pi / 36 + (front ? 0 : 0.035)
+            return (0...9).map { step in
+                let r = 0.026 + (radius - 0.026) * Double(step) / 9
+                return SIMD3(Float(r * cos(angle)), Float(r * sin(angle)), Float(depth(at: r)))
+            }
+        }
+        guardNode.addChildNode(wireBundle(spokes, radius: front ? 0.00145 : 0.00125, material: material))
+        for r in [0.057, 0.108, 0.156, 0.186, radius] {
+            let ring = SCNTorus(ringRadius: r, pipeRadius: r == radius ? 0.0024 : 0.0014)
+            ring.ringSegmentCount = 64
+            ring.pipeSegmentCount = 6
+            ring.firstMaterial = material
+            guardNode.addChildNode(at(SCNNode(geometry: ring), (0, 0, depth(at: r)), euler: (.pi / 2, 0, 0)))
+        }
+        return guardNode
+    }
+
+    private func wireBundle(_ paths: [[SIMD3<Float>]], radius: Float, material: SCNMaterial) -> SCNNode {
+        let sides = 6
+        var positions: [SCNVector3] = [], normals: [SCNVector3] = [], indices: [Int32] = []
+        for path in paths where path.count > 1 {
+            for (index, point) in path.enumerated() {
+                let before = path[max(0, index - 1)], after = path[min(index + 1, path.count - 1)]
+                let tangent = simd_normalize(after - before)
+                let reference: SIMD3<Float> = abs(tangent.z) > 0.94 ? [0, 1, 0] : [0, 0, 1]
+                let u = simd_normalize(simd_cross(tangent, reference))
+                let v = simd_cross(tangent, u)
+                let first = Int32(positions.count)
+                for side in 0..<sides {
+                    let angle = Float(side) * 2 * .pi / Float(sides)
+                    let n = u * cos(angle) + v * sin(angle)
+                    positions.append(SCNVector3(point + radius * n))
+                    normals.append(SCNVector3(n))
+                    if index < path.count - 1 {
+                        let a = first + Int32(side), b = first + Int32((side + 1) % sides)
+                        let c = a + Int32(sides), d = b + Int32(sides)
+                        indices += [a, b, c, b, d, c]
+                    }
+                }
+            }
+        }
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: positions), SCNGeometrySource(normals: normals)],
+                                   elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+        geometry.firstMaterial = material
+        return SCNNode(geometry: geometry)
+    }
+
+    private func updateFan(delta: Double) {
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let target = reduced ? 0.0 : 1.0
+        fanSpeed += (target - fanSpeed) * min(1, delta * 2.6)
+        fanAngle = (fanAngle + delta * fanSpeed * 104).truncatingRemainder(dividingBy: 2 * .pi)
+        fanSwingTime += delta * fanSpeed
+        fanHead.eulerAngles.y = 0.23 + 0.32 * sin(fanSwingTime * 0.48)
+        fanBlades.eulerAngles.z = -fanAngle
+        let blur = min(1, fanSpeed * 1.42)
+        fanBlades.opacity = 1 - blur * 0.91
+        fanSweep.opacity = blur * 0.70
     }
 
     private func buildCorners() {
-        // An old standing fan in the back-left corner, turning slowly.
-        let cream = matte(NSColor(red: 0.84, green: 0.82, blue: 0.75, alpha: 1), rough: 0.4)
-        let fan = SCNNode()
-        fan.addChildNode(at(cylinder(0.17, 0.04, cream), (0, 0.02, 0)))
-        fan.addChildNode(at(cylinder(0.014, 0.9, surface("metal", repeats: (1, 1), rough: 0.3, metal: 1)), (0, 0.47, 0)))
-        fanHead.position = SCNVector3(0, 0.98, 0)
-        let motor = cylinder(0.065, 0.13, cream)
-        motor.eulerAngles.x = .pi / 2
-        motor.position.z = -0.07
-        fanHead.addChildNode(motor)
-        let wire = matte(NSColor(white: 0.75, alpha: 1), rough: 0.4, metal: 0.8)
-        for (radius, z) in [(0.2, 0.04), (0.13, 0.065), (0.06, 0.08)] {
-            let ring = SCNNode(geometry: SCNTorus(ringRadius: radius, pipeRadius: 0.003))
-            ring.geometry?.firstMaterial = wire
-            ring.eulerAngles.x = .pi / 2
-            ring.position.z = CGFloat(z)
-            fanHead.addChildNode(ring)
-        }
-        for i in 0..<16 {
-            let spoke = box(0.003, 0.2, 0.003, wire)
-            let angle = Double(i) / 16 * 2 * .pi
-            spoke.position = SCNVector3(cos(angle) * 0.1, sin(angle) * 0.1, 0.06)
-            spoke.eulerAngles.z = CGFloat(angle - .pi / 2)
-            fanHead.addChildNode(spoke)
-        }
-        let blade = SCNMaterial()
-        blade.lightingModel = .physicallyBased
-        blade.diffuse.contents = NSColor(red: 0.35, green: 0.55, blue: 0.75, alpha: 1)
-        blade.transparency = 0.75
-        blade.roughness.contents = 0.25
-        for i in 0..<3 {
-            let wing = sphere(1, blade)
-            wing.scale = SCNVector3(0.06, 0.13, 0.008)
-            let angle = Double(i) / 3 * 2 * .pi
-            wing.position = SCNVector3(cos(angle) * 0.09, sin(angle) * 0.09, 0)
-            wing.eulerAngles = SCNVector3(0, 0.3, angle - .pi / 2)
-            fanBlades.addChildNode(wing)
-        }
-        fanBlades.addChildNode(at(cylinder(0.03, 0.03, cream), (0, 0, 0.0), euler: (.pi / 2, 0, 0)))
-        fanBlades.position.z = 0.015
-        fanHead.addChildNode(fanBlades)
-        fan.addChildNode(fanHead)
-        fan.position = SCNVector3(-1.95, 0, -1.95)
-        fan.eulerAngles.y = 0.7
-        add(fan)
+        buildFloorFan()
 
         // Two red plastic stools under the window, one stacked on the other.
         let red = matte(NSColor(red: 0.62, green: 0.05, blue: 0.04, alpha: 1), rough: 0.35)
@@ -1317,18 +1763,18 @@ final class LivingRoomScene: NSObject {
     }
 
     private func buildLights() {
-        // Very little light bouncing around.
+        // Low, neutral bounce keeps the shadowed equipment legible.
         let fill = SCNLight()
         fill.type = .ambient
-        fill.color = NSColor(red: 0.62, green: 0.5, blue: 0.4, alpha: 1)
-        fill.intensity = 9
+        fill.color = NSColor(red: 0.67, green: 0.68, blue: 0.64, alpha: 1)
+        fill.intensity = 26
         ambient.light = fill
         add(ambient)
 
         // The lamp by the sofa: warm, low.
         let bulb = SCNLight()
         bulb.type = .omni
-        bulb.color = NSColor(red: 1, green: 0.68, blue: 0.4, alpha: 1)
+        bulb.color = NSColor(red: 1, green: 0.76, blue: 0.51, alpha: 1)
         bulb.intensity = 110
         bulb.attenuationStartDistance = 0.3
         bulb.attenuationEndDistance = 4.5
@@ -1338,8 +1784,8 @@ final class LivingRoomScene: NSObject {
         add(lamp)
         let down = SCNLight()
         down.type = .spot
-        down.color = NSColor(red: 1, green: 0.66, blue: 0.38, alpha: 1)
-        down.intensity = 200
+        down.color = NSColor(red: 1, green: 0.73, blue: 0.49, alpha: 1)
+        down.intensity = 156
         down.spotInnerAngle = 60
         down.spotOuterAngle = 120
         down.castsShadow = true
@@ -1386,12 +1832,12 @@ final class LivingRoomScene: NSObject {
         let lamppost = SCNLight()
         lamppost.type = .spot
         lamppost.color = NSColor(red: 1, green: 0.58, blue: 0.26, alpha: 1)
-        lamppost.intensity = 1300
+        lamppost.intensity = 880
         lamppost.spotInnerAngle = 14
         lamppost.spotOuterAngle = 40
         lamppost.castsShadow = true
-        lamppost.shadowRadius = 2
-        lamppost.shadowSampleCount = 8
+        lamppost.shadowRadius = 5
+        lamppost.shadowSampleCount = 12
         lamppost.shadowMapSize = CGSize(width: 2048, height: 2048)
         lamppost.shadowColor = NSColor(white: 0, alpha: 1)
         lamppost.zNear = 1
@@ -1400,6 +1846,18 @@ final class LivingRoomScene: NSObject {
         street.position = SCNVector3(6.5, 4.6, -1.6)
         street.look(at: SCNVector3(0.3, 0, 0.0))
         add(street)
+
+        // A cool sky reflection through the lace, separate from the streetlamp's warm beam.
+        let windowFill = SCNNode()
+        let sky = SCNLight()
+        sky.type = .omni
+        sky.color = NSColor(red: 0.63, green: 0.70, blue: 0.77, alpha: 1)
+        sky.intensity = 32
+        sky.attenuationStartDistance = 0.36
+        sky.attenuationEndDistance = 3.7
+        sky.attenuationFalloffExponent = 1.65
+        windowFill.light = sky
+        add(windowFill, at: (2.20, 1.49, -0.72))
 
         // A passing car's headlights, from the street below, up across the ceiling.
         let car = SCNLight()
@@ -1468,7 +1926,7 @@ final class LivingRoomScene: NSObject {
         }
 
         // A small mirror ball hanging from the ceiling, throwing soft warm dots onto the walls.
-        let mount = SIMD3<Float>(0.92, 2.05, -2.02)
+        let mount = SIMD3<Float>(1.08, 1.93, -2.02)
         add(rod(from: [mount.x, Float(Self.ceiling), mount.z], to: mount + [0, 0.085, 0], radius: 0.003, wire))
         partyBall.lightingModel = .physicallyBased
         partyBall.diffuse.contents = RoomTextures.mirrorTiles()
@@ -1520,7 +1978,7 @@ final class LivingRoomScene: NSObject {
             node.look(at: to)
             hazeLights.append(node)
         }
-        scene.fogStartDistance = 0.6
+        scene.fogStartDistance = 1.8
         scene.fogEndDistance = 1000
         scene.fogDensityExponent = 1.4
 
@@ -1780,6 +2238,64 @@ enum RoomTextures {
         }
     }
 
+    static func standbyTube() -> CGImage {
+        make(512, 288) { context, size in
+            let middle = CGPoint(x: size.width * 0.5, y: size.height * 0.54)
+            let colors = [rgb(0.10, 0.21, 0.25), rgb(0.018, 0.045, 0.070)] as CFArray
+            let light = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors, locations: [0, 1])!
+            context.drawRadialGradient(light, startCenter: middle, startRadius: 0,
+                                       endCenter: middle, endRadius: 295, options: [.drawsAfterEndLocation])
+            let ink = NSColor(red: 0.68, green: 0.83, blue: 0.77, alpha: 1)
+            draw(text("AV", .monospacedSystemFont(ofSize: 21, weight: .semibold), ink, kern: 2),
+                 centeredAt: CGPoint(x: 37, y: 255))
+            context.setFillColor(rgb(0.015, 0.022, 0.035, 0.30))
+            for y in stride(from: 0, to: Int(size.height), by: 3) {
+                context.fill(CGRect(x: 0, y: y, width: Int(size.width), height: 1))
+            }
+        }
+    }
+
+    static func partySwitchLabel() -> CGImage {
+        make(280, 80) { context, size in
+            context.setFillColor(rgb(0.76, 0.71, 0.58))
+            context.fill(CGRect(origin: .zero, size: size))
+            let textColor = NSColor(red: 0.23, green: 0.17, blue: 0.11, alpha: 1)
+            draw(text("彩燈", .systemFont(ofSize: 59, weight: .heavy), textColor, kern: 8),
+                 centeredAt: CGPoint(x: 140, y: 40))
+        }
+    }
+
+    static func joinSign(qr: CGImage?, chinese: Bool, hasWeb: Bool) -> CGImage {
+        make(512, 640) { context, _ in
+            context.setFillColor(rgb(0.96, 0.94, 0.84))
+            context.fill(CGRect(x: 0, y: 0, width: 512, height: 640))
+            context.setFillColor(rgb(0.035, 0.085, 0.09))
+            context.fill(CGRect(x: 0, y: 515, width: 512, height: 125))
+            context.setFillColor(rgb(0.80, 0.65, 0.34))
+            context.fill(CGRect(x: 0, y: 513, width: 512, height: 5))
+            let ink = NSColor(red: 0.055, green: 0.13, blue: 0.13, alpha: 1)
+            let gold = NSColor(red: 0.96, green: 0.80, blue: 0.43, alpha: 1)
+            draw(text("Roomtone", font(["Georgia-BoldItalic"], 35, weight: .bold), gold), centeredAt: CGPoint(x: 256, y: 603))
+            let heading = chinese ? "加入包廂" : "JOIN ROOM"
+            draw(text(heading, .systemFont(ofSize: 42, weight: .heavy), .white), centeredAt: CGPoint(x: 256, y: 550))
+            if let qr {
+                context.setFillColor(NSColor.white.cgColor)
+                context.fill(CGRect(x: 52, y: 98, width: 408, height: 400))
+                context.interpolationQuality = .none
+                context.draw(qr, in: CGRect(x: 76, y: 118, width: 360, height: 360))
+            } else {
+                draw(text(chinese ? "歡迎光臨" : "WELCOME", .systemFont(ofSize: 36, weight: .bold), ink),
+                     centeredAt: CGPoint(x: 256, y: 303))
+            }
+            if hasWeb {
+                let camera = chinese ? "相機 · 網頁遙控" : "Camera · Web remote"
+                draw(text(camera, .systemFont(ofSize: 27, weight: .bold), ink), centeredAt: CGPoint(x: 256, y: 72))
+            }
+            let app = chinese ? "Roomtone Mic · 麥克風" : "Roomtone Mic · Microphone"
+            draw(text(app, .systemFont(ofSize: 26, weight: .bold), ink), centeredAt: CGPoint(x: 256, y: hasWeb ? 34 : 60))
+        }
+    }
+
     /// Something moving on the TV, out of focus: what the room sees of a YouTube video.
     static func videoGlow() -> CGImage {
         make(512, 288) { context, size in
@@ -1886,11 +2402,11 @@ enum RoomTextures {
     /// Old leafy wallpaper, like a 茶室's: pale yellow paper with dark green bamboo-ish leaves. Tiles.
     static func leafWallpaper() -> CGImage {
         make(512, 512) { context, size in
-            context.setFillColor(rgb(0.84, 0.82, 0.64))
+            context.setFillColor(rgb(0.80, 0.79, 0.66))
             context.fill(CGRect(origin: .zero, size: size))
             var dice = Dice(state: 21)
             // Clusters of long leaves; each is drawn again shifted by the tile size so the pattern wraps.
-            for _ in 0..<34 {
+            for _ in 0..<28 {
                 let cx = Double.random(in: 0..<512, using: &dice), cy = Double.random(in: 0..<512, using: &dice)
                 let base = Double.random(in: 0..<(2 * .pi), using: &dice)
                 let dark = Double.random(in: 0...1, using: &dice) > 0.35
@@ -1898,7 +2414,7 @@ enum RoomTextures {
                 for k in 0..<count {
                     let angle = base + Double(k) * 0.42 + Double.random(in: -0.15...0.15, using: &dice)
                     let length = Double.random(in: 34...62, using: &dice)
-                    let tone = dark ? rgb(0.2, 0.33, 0.2, 0.78) : rgb(0.42, 0.55, 0.34, 0.55)
+                    let tone = dark ? rgb(0.25, 0.34, 0.24, 0.64) : rgb(0.43, 0.51, 0.36, 0.51)
                     for dx in [-512.0, 0, 512] {
                         for dy in [-512.0, 0, 512] {
                             context.saveGState()
@@ -1996,24 +2512,18 @@ enum RoomTextures {
         }
     }
 
-    static func thermos() -> CGImage {
-        make(1024, 512) { context, size in
-            context.setFillColor(rgb(0.9, 0.88, 0.8))
+    static func tissueLabel() -> CGImage {
+        make(512, 188) { context, size in
+            context.setFillColor(rgb(0.65, 0.71, 0.61))
             context.fill(CGRect(origin: .zero, size: size))
-            var dice = Dice(state: 13)
-            for _ in 0..<26 {
-                let x = Double.random(in: 0...1024, using: &dice), y = Double.random(in: 170...360, using: &dice)
-                let r = Double.random(in: 26...44, using: &dice)
-                for petal in 0..<5 {
-                    let a = Double(petal) / 5 * 2 * .pi
-                    context.setFillColor(rgb(0.82, 0.28, 0.35, 0.9))
-                    context.fillEllipse(in: CGRect(x: x + cos(a) * r * 0.55 - r * 0.4, y: y + sin(a) * r * 0.55 - r * 0.4, width: r * 0.8, height: r * 0.8))
-                }
-                context.setFillColor(rgb(0.95, 0.8, 0.3))
-                context.fillEllipse(in: CGRect(x: x - r * 0.22, y: y - r * 0.22, width: r * 0.44, height: r * 0.44))
-                context.setFillColor(rgb(0.3, 0.5, 0.25, 0.9))
-                context.fillEllipse(in: CGRect(x: x + r * 0.6, y: y - r * 0.9, width: r * 0.9, height: r * 0.4))
-            }
+            context.setFillColor(rgb(0.12, 0.30, 0.27))
+            context.fill(CGRect(x: 0, y: 31, width: 512, height: 115))
+            context.setFillColor(rgb(0.82, 0.72, 0.46))
+            context.fill(CGRect(x: 0, y: 32, width: 512, height: 3))
+            context.fill(CGRect(x: 0, y: 142, width: 512, height: 3))
+            let ink = NSColor(red: 0.94, green: 0.90, blue: 0.75, alpha: 1)
+            draw(text("柔柔面紙", .systemFont(ofSize: 56, weight: .semibold), ink, kern: 3),
+                 centeredAt: CGPoint(x: 256, y: 91))
         }
     }
 
@@ -2225,6 +2735,22 @@ enum RoomTextures {
             context.fill(CGRect(x: 1840, y: 120, width: 60, height: 260))
             draw(text("旅\n社", font(["PingFangTC-Semibold"], 44, weight: .bold), NSColor(red: 1, green: 0.85, blue: 0.75, alpha: 1)),
                  centeredAt: CGPoint(x: 1870, y: 250))
+        }
+    }
+
+    static func fanRotorSweep() -> CGImage {
+        make(256, 256) { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let colors = [
+                rgb(0.33, 0.50, 0.56, 0), rgb(0.33, 0.50, 0.56, 0.15),
+                rgb(0.34, 0.53, 0.59, 0.31), rgb(0.34, 0.53, 0.59, 0.22),
+                rgb(0.34, 0.53, 0.59, 0),
+            ]
+            if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray,
+                                         locations: [0.04, 0.24, 0.60, 0.88, 0.99]) {
+                context.drawRadialGradient(gradient, startCenter: center, startRadius: 0,
+                                           endCenter: center, endRadius: 127, options: [])
+            }
         }
     }
 

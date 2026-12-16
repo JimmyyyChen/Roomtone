@@ -15,8 +15,19 @@ final class MicClient: ObservableObject {
     @Published private(set) var mixer: MixerLevels?
     @Published private(set) var songs: KaraokeQueue?
     @Published private(set) var songEditPending = false
+    @Published private(set) var toast: CheersSnapshot?
     /// The songs saved on the Mac (我的歌曲), once they've come in.
     @Published private(set) var library: [LibrarySong]?
+    /// The Mac's Apple Music and Spotify favorites, once they've come in.
+    @Published private(set) var favorites: [FavoriteSong]?
+    /// The room's Spotify app, so a friend can sign in to their own Spotify here.
+    @Published private(set) var spotifyClientID: String?
+    /// The song on the Mac's stage, once the Mac has said, and when that was.
+    @Published private(set) var player: PlayerState?
+    private(set) var playerAt = Date()
+    /// The lyrics on stage, once every part has come in.
+    @Published private(set) var lyrics: LyricsSheet?
+    private var lyricsReceiver = LyricsReceiver()
     private var ticket: RoomTicket?
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -31,6 +42,7 @@ final class MicClient: ObservableObject {
     private var remoteMixer = RemoteMixer()
     private var songReceiver = SongQueueReceiver()
     private var libraryReceiver = SongLibraryReceiver()
+    private var favoritesReceiver = FavoritesReceiver()
     private var songEdit: UInt32 = 0
     private var pendingSong: Data?
     private var interruption: NSObjectProtocol?
@@ -106,6 +118,49 @@ final class MicClient: ObservableObject {
         sendPendingSong()
     }
 
+    /// A remote key that works the song on stage.
+    func control(_ control: PlayerControl) {
+        editSongs(.control(control))
+    }
+
+    /// Lines the lyrics up with the singing. Only the newest timing is sent, once the Mac has taken the last one.
+    func setLyricsTiming(_ offset: Double) {
+        wantedLyricsOffset = offset
+        sendLyricsTiming()
+    }
+
+    private var wantedLyricsOffset: Double?
+
+    private func sendLyricsTiming() {
+        guard let offset = wantedLyricsOffset else { return }
+        guard !songEditPending else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.sendLyricsTiming() }
+            return
+        }
+        wantedLyricsOffset = nil
+        editSongs(.lyricsTiming(offset))
+    }
+
+    /// Retries use the same sequence until the Mac acknowledges this glass.
+    @discardableResult
+    func cheers() -> Bool {
+        guard let ticket, let connection else { return false }
+        toast = nil
+        cheersCount &+= 1
+        if cheersCount == 0 { cheersCount = 1 }
+        let sequence = cheersCount
+        guard let data = RoomPacket(.cheers, session: session, sequence: sequence).seal(with: ticket.key) else { return false }
+        connection.send(content: data, completion: .idempotent)
+        for delay in [0.09, 0.24, 0.48] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.connection === connection, self.cheersCount == sequence, self.toast == nil else { return }
+                connection.send(content: data, completion: .idempotent)
+            }
+        }
+        return true
+    }
+    private var cheersCount: UInt32 = 0
+
     func toggleMic() {
         if state == .live {
             mute()
@@ -177,6 +232,23 @@ final class MicClient: ObservableObject {
         library = tracks.enumerated().map { index, track in
             LibrarySong(id: track.video.id, title: track.name, video: track.video, backing: index.isMultiple(of: 2))
         } + [LibrarySong(id: "fdemo", title: "我的錄音 Home recording.m4a", video: nil, backing: false)]
+        favorites = [("小幸運", "田馥甄"), ("告白氣球", "周杰倫"), ("修煉愛情", "林俊傑")].map {
+            FavoriteSong(title: $0.0, artist: $0.1, source: .appleMusic)
+        } + [("浪子回頭", "茄子蛋"), ("Slow (Remastered)", "落日飛車")].map {
+            FavoriteSong(title: $0.0, artist: $0.1, source: .spotify)
+        }
+        player = PlayerState(title: tracks[0].name, saved: true, playing: true, position: 83, duration: 269,
+                             semitones: 1, karaoke: true, karaokePending: true, lyricsAvailable: true, lyricsShown: true,
+                             lyricsSize: 1.2, vocals: .making, karaokePercent: 45, karaokeMinutes: 2,
+                             lyricsID: "demo", lyricsOffset: 0, exactPosition: 83)
+        playerAt = Date()
+        // Made-up lines, timed like a real song.
+        let words = ["夜裡的燈還亮著", "街口的風吹過來", "我們說好不回頭", "把今天唱成歌", "副歌開始了", "大聲一點沒關係",
+                     "所有的話都在這裡", "唱給你聽", "第二段慢慢來", "窗外下著小雨", "杯子碰在一起", "這一句最高音",
+                     "再唱一次副歌", "大聲一點沒關係", "所有的話都在這裡", "唱給你聽", "謝謝你在這裡"]
+        lyrics = LyricsSheet(id: "demo", lines: words.enumerated().map { index, text in
+            LyricsLine(start: 60 + Double(index) * 4.5, text: text)
+        })
     }
     #endif
 
@@ -239,12 +311,40 @@ final class MicClient: ObservableObject {
                                 self.songEditPending = false
                             }
                         }
+                    case .playerState:
+                        if let payload = packet.songPayload,
+                           let state = try? JSONDecoder().decode(PlayerState.self, from: payload),
+                           self.player != state {
+                            self.playerAt = Date()
+                            self.player = state
+                        }
+                    case .lyricsPage:
+                        if let payload = packet.songPayload,
+                           let page = try? JSONDecoder().decode(LyricsPage.self, from: payload),
+                           let sheet = self.lyricsReceiver.receive(page), self.lyrics != sheet {
+                            self.lyrics = sheet
+                        }
                     case .songLibraryPage:
                         if let payload = packet.songPayload,
                            let page = try? JSONDecoder().decode(SongLibraryPage.self, from: payload),
                            let songs = self.libraryReceiver.receive(page, revision: packet.sequence),
                            self.library != songs {
                             self.library = songs
+                        }
+                    case .favoritesPage:
+                        if let payload = packet.songPayload,
+                           let page = try? JSONDecoder().decode(FavoritesPage.self, from: payload) {
+                            if self.spotifyClientID != page.spotifyClientID { self.spotifyClientID = page.spotifyClientID }
+                            if let songs = self.favoritesReceiver.receive(page, revision: packet.sequence),
+                               self.favorites != songs {
+                                self.favorites = songs
+                            }
+                        }
+                    case .cheersState:
+                        if packet.sequence == self.cheersCount, let payload = packet.songPayload,
+                           let state = try? JSONDecoder().decode(CheersSnapshot.self, from: payload),
+                           self.toast?.phase != .clinking, state.count >= (self.toast?.count ?? 0) {
+                            self.toast = state
                         }
                     default: break
                     }
@@ -329,9 +429,16 @@ final class MicClient: ObservableObject {
         songReceiver = SongQueueReceiver()
         libraryReceiver = SongLibraryReceiver()
         library = nil
+        favoritesReceiver = FavoritesReceiver()
+        favorites = nil
+        player = nil
+        lyricsReceiver = LyricsReceiver()
+        lyrics = nil
         songEdit = 0
         pendingSong = nil
         songEditPending = false
+        toast = nil
+        cheersCount = 0
         songs = nil
     }
 }

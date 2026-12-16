@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Roomtone shows your favorite and most played songs so you can find them for karaoke.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_roomtone._udp</string>

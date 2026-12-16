@@ -15,6 +15,8 @@ final class LivingRoomModel: ObservableObject {
         scene.onScreenRect = { [weak self] rect in self?.screenMoved(rect) }
         scene.onAmpRect = { [weak self] rect in self?.amp = rect }
         scene.onMachineRect = { [weak self] rect in self?.machine = rect }
+        scene.onJoinStandRect = { [weak self] rect in self?.joinStandRect = rect }
+        scene.onPartySwitchRect = { [weak self] rect in self?.partySwitchRect = rect }
         scene.onArrival = { [weak self] spot in self?.arrived = spot }
         return scene
     }()
@@ -28,6 +30,11 @@ final class LivingRoomModel: ObservableObject {
     /// Where the song machine's front is in the view while the camera is at the TV.
     @Published private(set) var machine: CGRect?
     @Published private(set) var amp: CGRect?
+    @Published private(set) var joinStandRect: CGRect?
+    @Published private(set) var partySwitchRect: CGRect?
+    @Published var colorfulLights = false {
+        didSet { if photos == nil { scene.setPartySwitch(colorfulLights) } }
+    }
     /// Current knob, retained briefly after a scroll gesture.
     @Published private(set) var turning: SpeakerKnob?
     /// The video fills the stage. Mouse motion reveals the TV without switching Spaces.
@@ -35,15 +42,36 @@ final class LivingRoomModel: ObservableObject {
     /// While the video fills the stage, moving the mouse shows a "Back to TV" button for a few seconds.
     /// The video stays big until that button (or Esc) is used.
     @Published private(set) var controlsShown = false
+    @Published var joinOpen = false {
+        didSet {
+            if joinOpen { idle?.cancel() } else { scheduleExpansion() }
+        }
+    }
+    var hoveringJoinCode = false {
+        didSet { scheduleExpansion() }
+    }
+    /// A panel over the big video is open (such as Up next), so its controls stay up.
+    var holdControls = false {
+        didSet { if !holdControls { showControls() } }
+    }
+    /// The progress bar under a song on the TV (or in the room) shows while the mouse moves, and hides when it rests.
+    @Published private(set) var barShown = true
+    /// The mouse is on the progress bar, so it stays.
+    var holdBar = false {
+        didSet { if !holdBar { nudgeBar() } }
+    }
+    /// The mouse is on the TV's screen while a song plays: it says a click fills the window.
+    @Published var hoveringTV = false
+    private var hideBar: DispatchWorkItem?
     /// The user went back to the TV on purpose: don't make the video big again until they ask or a new song starts.
     private var stayAtTV = false
+    private var roomPinned = false
     private var hideControls: DispatchWorkItem?
     enum VideoMode { case absent, away, paused, playing }
     private var videoMode = VideoMode.absent
     weak var stageView: NSView?
     private var requestedFullScreen = false
     private var restoreWindow: DispatchWorkItem?
-    private var scanning = false
     /// The song book (點歌): My songs, a YouTube search and the songs in line, shown on the TV.
     @Published var bookOpen = false
     @Published var bookTab = SongBookTab.mine
@@ -62,10 +90,16 @@ final class LivingRoomModel: ObservableObject {
     }
 
     func go(_ next: RoomSpot) {
+        if next == .tv { roomPinned = false }
         guard next != spot else { return }
         leaveTV()
         spot = next
         if photos == nil { scene.go(to: next, animated: true) } else { arrived = next }
+    }
+
+    func stayInRoom() {
+        roomPinned = true
+        go(.room)
     }
 
     /// Opens a page of the song book, on the TV.
@@ -92,7 +126,7 @@ final class LivingRoomModel: ObservableObject {
         } else {
             // Keep the mixer in view when someone starts a song from their phone.
             bookOpen = false
-            if turning == nil, spot == .room { go(.tv) }
+            if turning == nil, spot == .room, !roomPinned { go(.tv) }
         }
     }
 
@@ -110,7 +144,6 @@ final class LivingRoomModel: ObservableObject {
 
     private func leaveTV() {
         idle?.cancel()
-        scanning = false
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if videoExpanded { videoExpanded = false }
@@ -123,6 +156,7 @@ final class LivingRoomModel: ObservableObject {
         idle?.cancel()
         restoreWindow?.cancel()
         guard mode == .playing || mode == .paused else {
+            hoveringTV = false
             leaveTV()
             if mode == .absent, requestedFullScreen {
                 // Give the next queued video time to open without a round trip through the desktop.
@@ -138,6 +172,7 @@ final class LivingRoomModel: ObservableObject {
             }
             return
         }
+        nudgeBar()
         if monitor == nil {
             stageView?.window?.acceptsMouseMovedEvents = true
             // A stationary click, scroll, or keystroke must not change the picture size.
@@ -154,7 +189,7 @@ final class LivingRoomModel: ObservableObject {
                 return event
             }
         }
-        guard mode == .playing, !videoExpanded, !stayAtTV else { return }
+        guard mode == .playing, !videoExpanded, !stayAtTV, !joinOpen, !hoveringJoinCode else { return }
         if requestedFullScreen {
             scheduleExpansion()
         } else {
@@ -165,7 +200,7 @@ final class LivingRoomModel: ObservableObject {
     func expandVideo() {
         guard videoMode == .playing || videoMode == .paused else { return }
         idle?.cancel()
-        if scanning || NSEvent.pressedMouseButtons != 0 || stageView?.window?.attachedSheet != nil {
+        if joinOpen || hoveringJoinCode || NSEvent.pressedMouseButtons != 0 || stageView?.window?.attachedSheet != nil {
             scheduleExpansion()
             return
         }
@@ -189,12 +224,26 @@ final class LivingRoomModel: ObservableObject {
     }
 
     /// The mouse moved: over a big video, show the Back to TV button for a moment; the video stays big.
+    /// On the TV, the progress bar comes up for a moment.
     func pointerMoved() {
         if videoExpanded {
             showControls()
         } else {
+            nudgeBar()
             scheduleExpansion()
         }
+    }
+
+    /// Shows the progress bar, and hides it again once the mouse has rested a few seconds.
+    func nudgeBar() {
+        if !barShown { barShown = true }
+        hideBar?.cancel()
+        let later = DispatchWorkItem { [weak self] in
+            guard let self, !holdBar else { return }
+            barShown = false
+        }
+        hideBar = later
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: later)
     }
 
     func showControls() {
@@ -202,7 +251,7 @@ final class LivingRoomModel: ObservableObject {
         controlsShown = true
         hideControls?.cancel()
         let later = DispatchWorkItem { [weak self] in
-            guard let self, videoExpanded else { return }
+            guard let self, videoExpanded, !holdControls else { return }
             controlsShown = false
             if stageView?.window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(true) }
         }
@@ -210,14 +259,9 @@ final class LivingRoomModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: later)
     }
 
-    func hoverCode(_ inside: Bool) {
-        scanning = inside
-        scheduleExpansion()
-    }
-
     private func scheduleExpansion() {
         idle?.cancel()
-        guard videoMode == .playing, !scanning, !videoExpanded, !stayAtTV else { return }
+        guard videoMode == .playing, !joinOpen, !hoveringJoinCode, !videoExpanded, !stayAtTV else { return }
         let later = DispatchWorkItem { [weak self] in self?.expandVideo() }
         idle = later
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: later)
@@ -249,15 +293,25 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     @ObservedObject var model = LivingRoomModel.shared
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Up next, open over the big video.
+    @State private var queueOpen = false
+    @State private var playbackSettingsOpen = false
+    @State private var dockHovered = false
+    @State private var qrHovered = false
+
+    private var keepFullScreenControls: Bool { queueOpen || playbackSettingsOpen || dockHovered || qrHovered || model.joinOpen }
+
+    private var compactCodeShown: Bool {
+        guard room.pairingCode != nil, !model.joinOpen else { return false }
+        if model.videoExpanded { return model.controlsShown }
+        return model.photos != nil && model.spot == .tv && model.arrived == .tv && !model.bookOpen
+            && (!isPlaying || model.barShown || qrHovered)
+    }
 
     private var videoMode: LivingRoomModel.VideoMode {
         guard hasVideo, !opening, !noteIsProblem else { return .absent }
         guard model.spot == .tv, model.arrived == .tv, model.screen != nil, !model.bookOpen else { return .away }
         return isPlaying ? .playing : .paused
-    }
-
-    private var ampShowsCode: Bool {
-        model.spot == .speaker && model.arrived == .speaker && (model.amp != nil || model.photos != nil)
     }
 
     private var hasTimeline: Bool {
@@ -276,6 +330,8 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                                         tap: tapped, escape: { tapped(nil) })
                 } else {
                     LivingRoomCanvasView(model: model, coveredByVideo: model.videoExpanded, levels: levels, pulse: micLevel,
+                                         pairingCode: room.pairingCode, webAvailable: room.webRemoteURL != nil,
+                                         chinese: AppLanguage.shared.chinese, showStandCode: !model.joinOpen,
                                          setLevel: { knob, value in room.setLevel(knob.control, value) },
                                          tap: tapped, songBook: { model.openBook(.mine) }, escape: { tapped(nil) })
                 }
@@ -286,31 +342,64 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 Color.black
                     .opacity(model.videoExpanded ? 1 : 0)
                     .allowsHitTesting(model.videoExpanded)
+                if videoMode == .playing || videoMode == .paused, model.spot == .tv, model.arrived == .tv,
+                   !model.videoExpanded, !model.bookOpen, let screen = model.screen {
+                    // Under the screen's own layer, so the lyrics on it can still be dragged.
+                    tvClickTarget(screen)
+                }
                 screenOverlay(size: size)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: model.videoExpanded)
                 machineOverlay
                 if hasTimeline, model.spot == .tv, model.arrived == .tv,
                    !model.videoExpanded, let screen = model.screen {
-                    // The TV's lower bezel, between the lyrics and the physical keys.
-                    let bottom = model.machine?.minY ?? size.height
-                    TrackTransport(deck: deck)
-                        .id(deck.sourceURL)
-                        .frame(width: screen.width * 0.90)
-                        .position(x: screen.midX, y: (screen.maxY + bottom) / 2)
+                    // On the TV's screen, just above the 下一首 ticker, like the song machine's own on-screen bar.
+                    let k = KTVScreenMarks.scale(for: screen.size)
+                    hidingBar(TrackTransport(deck: deck).id(deck.sourceURL).frame(width: screen.width * 0.86))
+                        .position(x: screen.midX,
+                                  y: screen.maxY - KTVScreenMarks.tickerHeight(k) - 8 * k - TrackTransport.height / 2)
                 }
                 ampOverlay(size: size)
                 if !model.videoExpanded {
                     menus(size: size)
-                    if !ampShowsCode {
-                        PairingBadge(room: room)
-                            .onHover { model.hoverCode($0) }
-                            .onDisappear { model.hoverCode(false) }
-                            .padding(.top, 60).padding(.trailing, 14)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    if model.spot == model.arrived, !model.joinOpen, let stand = model.joinStandRect {
+                        joinStandTarget(stand)
+                    }
+                    if model.spot == .room, model.arrived == .room, let lightSwitch = model.partySwitchRect {
+                        partySwitchTarget(lightSwitch)
                     }
                 }
                 if model.videoExpanded, model.controlsShown {
                     expandedControls
+                        .transition(.opacity)
+                } else if model.videoExpanded, hasTimeline, deck.isPlaying,
+                          (1...10).contains(deck.duration - deck.position),
+                          room.remoteNotice == nil, let nextTitle = room.songTitle(room.songs.upcoming.first) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tr("下一首", "UP NEXT")).font(KTVType.key(11)).foregroundStyle(KTV.vfd)
+                        Text(nextTitle).font(KTVType.key(16)).foregroundStyle(Palette.ink).lineLimit(2)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: 360, alignment: .leading)
+                    .background { consolePlate }
+                    .padding(18)
+                    .allowsHitTesting(false)
+                }
+                if compactCodeShown {
+                    compactJoinCode
+                        .padding(.top, model.videoExpanded ? 18 : 58)
+                        .padding(.trailing, 16)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .transition(.opacity)
+                }
+                remoteNotice(size: size)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: room.remoteNotice)
+                // 乾杯 from a phone (or the beers on the table): glasses clink over whatever is showing.
+                CheersOverlay()
+                    .allowsHitTesting(false)
+                if model.joinOpen {
+                    joinPanel
+                        .padding(.top, 60).padding(.trailing, 18)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                         .transition(.opacity)
                 }
                 shortcuts
@@ -337,12 +426,20 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         }
         .onChange(of: isPlaying) { model.show(tv, playing: isPlaying) }
         .onChange(of: videoMode, initial: true) { _, mode in model.updateVideo(mode) }
+        .onChange(of: keepFullScreenControls, initial: true) { _, held in model.holdControls = held }
         .onChange(of: model.videoExpanded) { _, expanded in
-            NSCursor.setHiddenUntilMouseMoves(expanded && model.stageView?.window?.isKeyWindow == true)
+            if !expanded {
+                queueOpen = false
+                playbackSettingsOpen = false
+                dockHovered = false
+            }
+            NSCursor.setHiddenUntilMouseMoves(expanded && !model.joinOpen && model.stageView?.window?.isKeyWindow == true)
         }
         .onChange(of: deck.position) { model.video.follow(position: deck.position, playing: deck.isPlaying) }
         .onChange(of: deck.isPlaying) { model.video.follow(position: deck.position, playing: deck.isPlaying) }
         .onDisappear {
+            model.hoveringJoinCode = false
+            model.joinOpen = false
             model.updateVideo(.absent)
             NSCursor.setHiddenUntilMouseMoves(false)
             model.video.player.pause()
@@ -381,6 +478,49 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
 
     // MARK: On the TV
 
+    /// The progress bar comes up while the mouse moves, and stays while it's paused or the mouse is on it.
+    /// It only fades, so the space bar still plays and pauses.
+    private func hidingBar<Bar: View>(_ bar: Bar) -> some View {
+        let visible = model.barShown || !deck.isPlaying
+        return bar
+            .onHover { model.holdBar = $0 }
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: visible)
+    }
+
+    /// The TV's screen is the button that fills the window. While the mouse moves over it, it says so.
+    private func tvClickTarget(_ screen: CGRect) -> some View {
+        let k = KTVScreenMarks.scale(for: screen.size)
+        let hint = model.hoveringTV && model.barShown
+        return Color.clear
+            .contentShape(Rectangle())
+            .frame(width: screen.width, height: screen.height)
+            .overlay {
+                HStack(spacing: 8 * k) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 13 * k, weight: .heavy))
+                    Text(tr("點擊放大播放", "CLICK TO FILL THE SCREEN"))
+                        .font(.system(size: 15 * k, weight: .heavy, design: .monospaced))
+                }
+                .foregroundStyle(KTV.osdGreen)
+                .shadow(color: .black, radius: 0, x: 1.5 * k, y: 1.5 * k)
+                .padding(.horizontal, 14 * k)
+                .padding(.vertical, 7 * k)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4 * k))
+                .opacity(hint ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: hint)
+                .allowsHitTesting(false)
+            }
+            .position(x: screen.midX, y: screen.midY)
+            .onHover { model.hoveringTV = $0 }
+            .onTapGesture { model.expandVideo() }
+            .pointerStyle(.link)
+            .accessibilityElement()
+            .accessibilityLabel(tr("放大播放", "Fill the screen"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.expandVideo() }
+    }
+
     /// A 16:9 picture as big as the window allows.
     private static func filling(_ size: CGSize) -> CGRect {
         let width = min(size.width, size.height * 16 / 9)
@@ -411,7 +551,7 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : rect.height * 0.02))
                 .offset(x: rect.minX, y: rect.minY)
                 .opacity(expanded || visible && !book ? 1 : 0)
-                .allowsHitTesting(expanded || visible && !book && model.spot == .tv)
+                .allowsHitTesting(expanded)
             if visible, !expanded, !book {
                 marks(rect)
             }
@@ -419,27 +559,38 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
             // The expanded player shows the video itself. The 3D TV plays it through the film.
             player()
                 .frame(width: rect.width, height: rect.height)
-                .overlay(alignment: .bottom) {
-                    if expanded {
-                        LyricsOverlay(store: lyrics, position: deck.position)
-                    }
-                }
                 .offset(x: rect.minX, y: rect.minY)
                 .opacity(expanded ? 1 : 0)
                 .allowsHitTesting(false)
+            if expanded {
+                LyricsOverlay(store: lyrics, position: deck.position, adjustable: true, stageContrast: true,
+                              displayScale: min(1.65, max(0.9, size.height / 560)),
+                              tap: { model.showControls() })
+                    .frame(maxWidth: min(960, size.width - 36))
+                    .padding(.bottom, hasTimeline ? 115 : 70)
+                    .frame(width: rect.width, height: rect.height, alignment: .bottom)
+                    .offset(x: rect.minX, y: rect.minY)
+            }
             if visible, !expanded, !book {
                 ZStack(alignment: .bottom) {
-                    Color.clear
-                    LyricsOverlay(store: lyrics, position: deck.position)
-                        .padding(.bottom, rect.height * 0.07)
+                    Color.clear.allowsHitTesting(false)
+                    LyricsOverlay(store: lyrics, position: deck.position, adjustable: model.spot == .tv,
+                                  displayScale: min(1.1, max(0.42, rect.height / 390)),
+                                  tap: { model.expandVideo() }, tapHint: tr("點一下放大播放", "Click to fill the screen"))
+                        .frame(maxWidth: rect.width * 0.94)
+                        .padding(.bottom, hasTimeline && model.spot == .tv
+                                 // Clear the on-screen progress bar and the ticker under it.
+                                 ? KTVScreenMarks.tickerHeight(KTVScreenMarks.scale(for: rect.size))
+                                    + TrackTransport.height + 14 * KTVScreenMarks.scale(for: rect.size)
+                                 : rect.height * 0.07)
                     if opening {
                         ProgressView().controlSize(.large)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .allowsHitTesting(false)
                     }
                 }
                 .frame(width: rect.width, height: rect.height)
                 .offset(x: rect.minX, y: rect.minY)
-                .allowsHitTesting(false)
                 marks(rect)
             }
         }
@@ -451,10 +602,11 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
 
     /// The song machine's tags and ticker over the song on the TV.
     private func marks(_ rect: CGRect) -> some View {
-        KTVScreenMarks(deck: deck, tv: tv, size: rect.size, nextTitle: room.songs.upcoming.first?.track.name,
+        KTVScreenMarks(deck: deck, tv: tv, size: rect.size, nextTitle: room.songTitle(room.songs.upcoming.first),
                        problem: noteIsProblem ? note : nil, opening: opening)
             .frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: rect.minY)
+            .allowsHitTesting(false)
     }
 
     /// Something the song machine draws, shown on the TV's tube: rounded corners, scan lines and glass.
@@ -474,7 +626,7 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     private func front() -> SongMachineFront {
         SongMachineFront(room: room, deck: deck, lyrics: lyrics, tv: tv, isPlaying: isPlaying,
                          note: note, noteIsProblem: noteIsProblem,
-                         nextTitle: room.songs.upcoming.first?.track.name, next: next)
+                         nextTitle: room.songTitle(room.songs.upcoming.first), next: next)
     }
 
     /// The song machine's front, live, laid exactly over the 3D machine while the camera is at the TV.
@@ -516,14 +668,14 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     @ViewBuilder private func ampOverlay(size: CGSize) -> some View {
         if model.spot == .speaker, model.arrived == .speaker {
             if let rect = model.amp {
-                AmpFaceplate(room: room, pairingCode: room.pairingCode)
+                AmpFaceplate(room: room, pairingCode: model.joinOpen ? nil : room.pairingCode)
                     .scaleEffect(x: rect.width / AmpLayout.width, y: rect.height / AmpLayout.height,
                                  anchor: .topLeading)
                     .frame(width: rect.width, height: rect.height, alignment: .topLeading)
                     .offset(x: rect.minX, y: rect.minY)
                     .transition(.opacity)
             } else if model.photos != nil {
-                AmpFaceplate(room: room, pairingCode: room.pairingCode, printing: true)
+                AmpFaceplate(room: room, pairingCode: model.joinOpen ? nil : room.pairingCode, printing: true)
                     .scaleEffect(min(size.width / AmpLayout.width, size.height / 640))
                     .position(x: size.width / 2, y: size.height / 2)
             }
@@ -533,27 +685,18 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     private func menus(size: CGSize) -> some View {
         VStack {
             HStack {
-                if model.spot != .room {
+                if model.spot == .speaker {
                     viewButton(RoomSpot.room.title, icon: "chevron.left") { tapped(.room) }
-                    if model.spot == .tv, !model.bookOpen {
-                        viewButton(tr("點歌", "Songs"), icon: "music.note.list") { model.openBook(.mine) }
-                        viewButton(tr("配對與混音", "Pair & mix"), icon: "dial.medium") { tapped(.speaker) }
-                    }
                 }
                 Spacer()
-                if videoMode == .playing || videoMode == .paused {
-                    viewButton(tr("放大播放", "Expand video"), icon: "arrow.up.left.and.arrow.down.right") {
-                        model.expandVideo()
-                    }
-                    .help(tr("全螢幕播放，按 Esc 或「回到電視」回來", "Fill the window; press Esc or Back to TV to return"))
+                if !compactCodeShown, (model.spot == .speaker || model.joinStandRect == nil || model.joinOpen) {
+                    joinButton
                 }
                 LanguageSwitch()
             }
             Spacer()
             if hasTimeline, model.spot == .room, model.arrived == .room {
-                TrackTransport(deck: deck)
-                    .id(deck.sourceURL)
-                    .frame(maxWidth: min(840, size.width * 0.8))
+                hidingBar(TrackTransport(deck: deck).id(deck.sourceURL).frame(maxWidth: min(840, size.width * 0.8)))
             }
             if model.spot == .room {
                 HStack(spacing: 12) {
@@ -570,33 +713,288 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.spot)
     }
 
-    /// Over a big video: one button back to the TV, plus play/pause for saved songs.
-    private var expandedControls: some View {
-        VStack {
-            HStack(spacing: 10) {
+    private var joinButton: some View {
+        viewButton(tr("加入包廂", "Join room"), icon: "qrcode", lit: model.joinOpen) {
+            model.joinOpen.toggle()
+            if model.joinOpen { model.showControls() }
+        }
+    }
+
+    private var compactJoinCode: some View {
+        Button {
+            model.joinOpen = true
+        } label: {
+            PairingBadge(room: room, side: 96, compact: true)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .accessibilityLabel(tr("加入包廂 QR Code", "Join room QR code"))
+        .help(tr("相機開啟網頁遙控，Roomtone Mic 掃描配對。按一下放大。", "Scan from the camera for the remote or from Roomtone Mic to pair. Click to enlarge."))
+        .onHover { over in
+            qrHovered = over
+            model.hoveringJoinCode = over
+            if over && model.videoExpanded { model.showControls() }
+        }
+        .onDisappear {
+            qrHovered = false
+            model.hoveringJoinCode = false
+        }
+    }
+
+    private func joinStandTarget(_ rect: CGRect) -> some View {
+        Button { model.joinOpen = true } label: {
+            Color.clear
+                .frame(width: rect.width, height: rect.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(x: rect.midX, y: rect.midY)
+        .pointerStyle(.link)
+        .accessibilityLabel(tr("加入包廂 QR Code", "Join room QR code"))
+        .help(tr("按一下放大 QR Code（⌘J）", "Click to enlarge the QR code (⌘J)"))
+        .onHover { model.hoveringJoinCode = $0 }
+        .onDisappear { model.hoveringJoinCode = false }
+    }
+
+    private func partySwitchTarget(_ rect: CGRect) -> some View {
+        Button { model.colorfulLights.toggle() } label: {
+            Color.clear
+                .frame(width: max(44, rect.width), height: max(44, rect.height))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(x: rect.midX, y: rect.midY)
+        .pointerStyle(.link)
+        .accessibilityLabel(tr("彩燈開關", "Color lights switch"))
+        .accessibilityValue(model.colorfulLights ? tr("彩燈開啟", "Color lights on") : tr("暖光", "Warm light"))
+        .help(model.colorfulLights ? tr("切回暖光", "Switch to warm light") : tr("開啟彩燈", "Turn on color lights"))
+    }
+
+    private var joinPanel: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Label(tr("加入包廂", "Join room"), systemImage: "qrcode")
+                    .font(KTVType.key(16))
                 Spacer()
-                if hasTimeline {
-                    viewButton(deck.isPlaying ? tr("暫停", "Pause") : tr("播放", "Play"),
-                               icon: deck.isPlaying ? "pause.fill" : "play.fill") { deck.toggle() }
-                }
+                viewButton(tr("完成", "Done"), icon: "xmark") { model.joinOpen = false }
+            }
+            PairingBadge(room: room, side: 174, embedded: true)
+            Text(tr("手機和 Mac 請連同一個 Wi-Fi", "Connect your phone and Mac to the same Wi-Fi"))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Palette.ink.opacity(0.8))
+                .multilineTextAlignment(.center)
+        }
+        .padding(14)
+        .frame(width: 320)
+        .foregroundStyle(Palette.ink)
+        .background { consolePlate }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(tr("加入包廂", "Join room"))
+    }
+
+    /// The video controls occupy its edges, with transport first and tuning on demand.
+    private var expandedControls: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
                 viewButton(tr("回到電視", "Back to TV"), icon: "arrow.down.right.and.arrow.up.left") {
                     model.revealTV()
                 }
                 .help(tr("或按 Esc", "Or press Esc"))
+                viewButton(tr("回客廳", "Back to room"), icon: "sofa") { model.stayInRoom() }
+                Spacer()
+                if !compactCodeShown { joinButton }
             }
-            Spacer()
+            if queueOpen {
+                fullScreenQueue.frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            } else if playbackSettingsOpen {
+                playbackSettings.frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            }
+            Spacer(minLength: 0)
+            VStack(spacing: 8) {
+                if hasTimeline {
+                    TrackTransport(deck: deck, prominent: true).id(deck.sourceURL)
+                }
+                HStack(spacing: 8) {
+                    viewButton(tr("待播 \(room.songs.upcoming.count)", "Queue \(room.songs.upcoming.count)"),
+                               icon: "list.bullet", lit: queueOpen) {
+                        playbackSettingsOpen = false
+                        queueOpen.toggle()
+                    }
+                    if let next = room.songs.upcoming.first {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tr("下一首", "UP NEXT"))
+                                .font(KTVType.key(10)).foregroundStyle(KTV.vfd)
+                            Text(room.songTitle(next) ?? "")
+                                .font(KTVType.key(13)).lineLimit(1)
+                        }
+                        .layoutPriority(1)
+                        viewButton(tr("切歌", "Skip"), icon: "forward.end.fill") { room.advanceSong(expected: next.id) }
+                            .accessibilityHint(room.songTitle(next) ?? "")
+                    } else {
+                        Text(tr("待播清單是空的", "Queue is empty"))
+                            .font(KTVType.key(12)).foregroundStyle(Palette.ink.opacity(0.72))
+                    }
+                    Spacer(minLength: 6)
+                    if hasTimeline || !lyrics.tracks.isEmpty {
+                        viewButton(tr("播放設定", "Playback settings"), icon: "slider.horizontal.3", lit: playbackSettingsOpen) {
+                            queueOpen = false
+                            playbackSettingsOpen.toggle()
+                        }
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: 820)
+            .foregroundStyle(Palette.ink)
+            .background { consolePlate }
+            .onHover { dockHovered = $0 }
         }
         .padding(18)
-        .onHover { inside in if inside { model.showControls() } }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: queueOpen)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: playbackSettingsOpen)
     }
 
-    private func viewButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private var consolePlate: some View {
+        RoundedRectangle(cornerRadius: 9)
+            .fill(KTV.navy.opacity(0.96))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(KTV.gold.opacity(0.65)))
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
+    }
+
+    private var playbackSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasTimeline {
+                HStack(spacing: 8) {
+                    viewButton(tr("降 ♭", "Key −"), icon: nil) { deck.setKey(deck.semitones - 1) }
+                        .disabled(deck.semitones == LocalTrackDeck.keyRange.lowerBound)
+                    VFDText(text: deck.semitones == 0 ? tr("原調", "Key 0") : String(format: "%+d", deck.semitones), size: 14)
+                        .frame(minWidth: 46)
+                    viewButton(tr("升 ♯", "Key +"), icon: nil) { deck.setKey(deck.semitones + 1) }
+                        .disabled(deck.semitones == LocalTrackDeck.keyRange.upperBound)
+                    let instrumental = deck.version != .original || deck.wantedVersion != nil
+                    viewButton(instrumental ? tr("伴唱", "Karaoke") : tr("原唱", "Vocals"), icon: "music.mic",
+                               lit: instrumental) { room.perform(.control(.vocals)) }
+                        .disabled(deck.sourceURL == nil)
+                }
+            }
+            if !lyrics.tracks.isEmpty {
+                HStack(spacing: 8) {
+                    viewButton(tr("歌詞", "Lyrics"), icon: "captions.bubble", lit: lyrics.shown) { lyrics.shown.toggle() }
+                    viewButton("A−", icon: nil) { lyrics.resize(-1) }
+                        .disabled(lyrics.size <= LyricsStore.sizeRange.lowerBound)
+                        .accessibilityLabel(tr("縮小歌詞", "Smaller lyrics"))
+                    viewButton("A+", icon: nil) { lyrics.resize(1) }
+                        .disabled(lyrics.size >= LyricsStore.sizeRange.upperBound)
+                        .accessibilityLabel(tr("放大歌詞", "Larger lyrics"))
+                }
+            }
+        }
+        .padding(8)
+        .background { consolePlate }
+    }
+
+    /// Up next over the big video: 插播 moves a song to the front, 刪除 takes it out.
+    private var fullScreenQueue: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                OutlinedText(tr("待播清單", "Up next"), size: 16, color: KTV.yellow)
+                Spacer()
+                Button(tr("點歌 ▸", "Pick a song ▸")) {
+                    queueOpen = false
+                    model.revealTV()
+                    model.openBook(.mine)
+                }
+                .buttonStyle(KTVScreenButton(size: 13))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            Rectangle().fill(KTV.gold.opacity(0.5)).frame(height: 1)
+            if room.songs.upcoming.isEmpty {
+                Text(tr("待播清單是空的。", "Nothing in line yet."))
+                    .font(KTVType.key(14))
+                    .foregroundStyle(Palette.ink.opacity(0.7))
+                    .padding(12)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(room.songs.upcoming.enumerated()), id: \.element.id) { index, entry in
+                            HStack(spacing: 8) {
+                                Text("\(index + 1)")
+                                    .font(.system(size: 14, weight: .heavy, design: .monospaced))
+                                    .foregroundStyle(KTV.osdGreen)
+                                    .frame(width: 24, alignment: .trailing)
+                                Text(room.songTitle(entry) ?? "")
+                                    .font(KTVType.key(14))
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                if index > 0 {
+                                    Button(tr("插播", "Next")) { room.moveSongToFront(entry.id) }
+                                        .buttonStyle(KTVScreenButton(size: 12))
+                                        .help(tr("移到下一首", "Move it to play next"))
+                                }
+                                Button(tr("刪除", "Remove")) { room.removeSong(entry.id) }
+                                    .buttonStyle(KTVScreenButton(size: 12))
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                        }
+                    }
+                }
+                .frame(maxHeight: 230)
+            }
+        }
+        .foregroundStyle(Palette.ink)
+        .frame(width: 460)
+        .background(KTV.navy.opacity(0.93), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.65)))
+    }
+
+    /// What the phone's remote just did, in an old TV's green on-screen text: on the TV's screen, over the big video,
+    /// or at the top of the room when the TV is out of view.
+    @ViewBuilder
+    private func remoteNotice(size: CGSize) -> some View {
+        if let notice = room.remoteNotice {
+            if model.videoExpanded {
+                RemoteOSD(notice: notice, scale: 1.25)
+                    .padding(.top, 26).padding(.leading, 30)
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .allowsHitTesting(false)
+                    .id(notice.id)
+                    .transition(.opacity)
+            } else if model.spot == .tv, let screen = model.screen, !model.bookOpen {
+                let k = KTVScreenMarks.scale(for: screen.size)
+                RemoteOSD(notice: notice, scale: k * 0.9)
+                    .padding(.top, 9 * k).padding(.trailing, 12 * k)
+                    .frame(width: screen.width, height: screen.height, alignment: .topTrailing)
+                    .offset(x: screen.minX, y: screen.minY)
+                    .allowsHitTesting(false)
+                    .id(notice.id)
+                    .transition(.opacity)
+            } else {
+                RemoteOSD(notice: notice, scale: 1)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(KTV.osdGreen.opacity(0.35)))
+                    .padding(.top, 58)
+                    .frame(width: size.width, height: size.height, alignment: .top)
+                    .allowsHitTesting(false)
+                    .id(notice.id)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func viewButton(_ title: String, icon: String?, lit: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(KTVType.key(15))
-                .padding(.horizontal, 14).frame(height: 34)
-                .background(KTV.navy.opacity(0.91), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(KTV.gold.opacity(0.65)))
+            Group {
+                if let icon { Label(title, systemImage: icon) } else { Text(title) }
+            }
+            .font(KTVType.key(15))
+            .foregroundStyle(lit ? Color.black : Palette.ink)
+            .padding(.horizontal, 14).frame(height: 34)
+            .background(lit ? KTV.yellow.opacity(0.95) : KTV.navy.opacity(0.91), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(KTV.gold.opacity(0.65)))
         }
         .buttonStyle(.plain)
     }
@@ -617,9 +1015,22 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     /// Keys that work from anywhere: ⌘F for the song book, ⌘1 to ⌘3 for the room, the TV and the amp.
     private var shortcuts: some View {
         ZStack {
+            if model.joinOpen || model.videoExpanded {
+                Button(tr("返回", "Back")) {
+                    if model.joinOpen { model.joinOpen = false } else { model.revealTV() }
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            Button(tr("加入包廂", "Join room")) {
+                model.joinOpen.toggle()
+                if model.joinOpen { model.showControls() }
+            }
+            .keyboardShortcut("j", modifiers: .command)
+            if model.photos == nil {
+                Button(tr("切換彩燈", "Toggle color lights")) { model.colorfulLights.toggle() }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+            }
             if model.videoExpanded {
-                Button(tr("回到電視", "Back to TV")) { model.revealTV() }
-                    .keyboardShortcut(.cancelAction)
                 if hasTimeline {
                     Button(tr("播放或暫停", "Play or pause")) { deck.toggle() }
                         .keyboardShortcut(.space, modifiers: [])
@@ -629,6 +1040,13 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 if model.bookOpen { model.bookOpen = false } else { model.openBook(.mine) }
             }
             .keyboardShortcut("f", modifiers: .command)
+            // ⌘+ / ⌘− / ⌘0: lyric size.
+            Button(tr("歌詞放大", "Bigger lyrics")) { lyrics.resize(1) }
+                .keyboardShortcut("=", modifiers: .command)
+            Button(tr("歌詞縮小", "Smaller lyrics")) { lyrics.resize(-1) }
+                .keyboardShortcut("-", modifiers: .command)
+            Button(tr("歌詞大小還原", "Normal lyrics size")) { lyrics.size = 1 }
+                .keyboardShortcut("0", modifiers: .command)
             ForEach(Array(RoomSpot.allCases.enumerated()), id: \.element) { index, place in
                 Button(place.title) { tapped(place) }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
@@ -639,6 +1057,35 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         .accessibilityHidden(true)
     }
 
+}
+
+/// What the phone's remote just did, like the green text an old TV or VCR flashes in the corner.
+struct RemoteOSD: View {
+    let notice: RoomHost.RemoteNotice
+    let scale: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4 * scale) {
+            HStack(spacing: 7 * scale) {
+                Image(systemName: "iphone.gen3.radiowaves.left.and.right")
+                    .font(.system(size: 15 * scale, weight: .bold))
+                Text(notice.text)
+                    .font(.system(size: 22 * scale, weight: .heavy, design: .monospaced))
+                    .tracking(1.5 * scale)
+            }
+            .foregroundStyle(KTV.osdGreen)
+            if let detail = notice.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 15 * scale, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(KTV.osdYellow)
+                    .lineLimit(1)
+                    .frame(maxWidth: 420 * scale, alignment: .leading)
+            }
+        }
+        .shadow(color: .black, radius: 0, x: 2 * scale, y: 2 * scale)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(notice.text + " " + (notice.detail ?? ""))
+    }
 }
 
 /// The glass of an old TV tube over what the song machine draws: fine scan lines, darker corners, a soft glare,
@@ -731,6 +1178,10 @@ struct LivingRoomCanvasView: NSViewRepresentable {
     let coveredByVideo: Bool
     let levels: [SpeakerKnob: Double]
     let pulse: Double
+    let pairingCode: NSImage?
+    let webAvailable: Bool
+    let chinese: Bool
+    let showStandCode: Bool
     let setLevel: (SpeakerKnob, Double) -> Void
     let tap: (RoomSpot?) -> Void
     let songBook: () -> Void
@@ -753,6 +1204,7 @@ struct LivingRoomCanvasView: NSViewRepresentable {
         view.onTurning = { [model] knob in model.touch(knob) }
         model.scene.setKnobs(levels)
         model.scene.setPulse(pulse)
+        model.scene.setJoinStand(code: pairingCode, chinese: chinese, hasWeb: webAvailable, uncovered: showStandCode)
     }
 
     static func dismantleNSView(_ view: FilmRoomView, coordinator: ()) {

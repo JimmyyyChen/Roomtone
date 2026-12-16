@@ -15,8 +15,16 @@ struct RoomTicket {
 
     init?(code: String) {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix(Self.prefix) else { return nil }
-        let parts = trimmed.dropFirst(Self.prefix.count).split(separator: ":")
+        let ticket: String
+        if trimmed.hasPrefix(Self.prefix) {
+            ticket = trimmed
+        } else {
+            guard let link = URLComponents(string: trimmed), link.scheme == "http",
+                  link.host?.isEmpty == false, let fragment = link.fragment,
+                  fragment.hasPrefix(Self.prefix) else { return nil }
+            ticket = fragment
+        }
+        let parts = ticket.dropFirst(Self.prefix.count).split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].count == 8,
               parts[0].allSatisfy({ $0.isASCII && $0.isHexDigit }),
               let bytes = Data(base64Encoded: String(parts[1])), bytes.count == 32 else { return nil }
@@ -28,12 +36,28 @@ struct RoomTicket {
     var code: String {
         Self.prefix + roomID + ":" + key.withUnsafeBytes { Data($0).base64EncodedString() }
     }
+
+    /// The app reads the ticket locally. Browsers omit the fragment from HTTP requests.
+    func qrPayload(webRemoteURL: URL?) -> String {
+        guard let webRemoteURL, var link = URLComponents(url: webRemoteURL, resolvingAgainstBaseURL: false)
+        else { return code }
+        link.fragment = code
+        return link.string ?? code
+    }
 }
 
 struct RoomPacket {
     enum Kind: UInt8 {
         case hello = 1, welcome, busy, heartbeat, voice, leave, mixerSnapshot, mixerPatch, songCommand, songQueuePage,
-             songLibraryPage
+             songLibraryPage, playerState,
+             /// 乾杯 from the phone. No body.
+             cheers,
+             /// Part of the lyrics on stage, for lining them up from the phone.
+             lyricsPage,
+             /// Part of the Mac's Apple Music and Spotify favorites, for the phone's song book.
+             favoritesPage,
+             /// The host's participant count and start cue for a raised glass.
+             cheersState
     }
 
     static let sampleRate = 48_000.0
@@ -89,7 +113,7 @@ struct RoomPacket {
             guard let patch else { return nil }
             bytes.append(patch.mask)
             bytes.append(contentsOf: patch.levels.bytes)
-        case .songCommand, .songQueuePage, .songLibraryPage:
+        case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
             guard let songPayload, !songPayload.isEmpty, songPayload.count <= Self.samplesPerPacket * 2 else { return nil }
             bytes.append(songPayload)
         default:
@@ -109,7 +133,7 @@ struct RoomPacket {
         case .voice: bodySize = samplesPerPacket * 2
         case .mixerSnapshot: bodySize = 4 + mixerSize
         case .mixerPatch: bodySize = 1 + mixerSize
-        case .songCommand, .songQueuePage, .songLibraryPage:
+        case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
             bodySize = payload.count - headerSize
             guard bodySize > 0 else { return nil }
         default: bodySize = 0
@@ -129,7 +153,7 @@ struct RoomPacket {
                 guard sequence != 0, let levels = MixerLevels(bytes: Array(raw.suffix(mixerSize))),
                       let patch = MixerPatch(levels: levels, mask: raw[headerSize]) else { return nil }
                 return RoomPacket(patch: patch, session: session, sequence: sequence)
-            case .songCommand, .songQueuePage, .songLibraryPage:
+            case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
                 return RoomPacket(kind, session: session, sequence: sequence,
                                   songPayload: Data(raw.dropFirst(headerSize)))
             default:

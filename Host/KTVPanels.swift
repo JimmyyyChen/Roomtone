@@ -386,6 +386,8 @@ struct SongMachineFront: View {
                 Button(tr("重設時間（\(String(format: "%+.1f", lyrics.offset)) 秒）", "Reset timing (\(String(format: "%+.1f", lyrics.offset)) s)")) { lyrics.resetTiming() }
             }
         }
+        Divider()
+        LyricsSizeItems(store: lyrics)
     }
 
     private func silver(_ text: String, size: CGFloat, weight: Font.Weight, mono: Bool = false) -> some View {
@@ -491,7 +493,7 @@ struct SongMachineFront: View {
 // MARK: - The song book, on the TV
 
 enum SongBookTab: Hashable {
-    case mine, search, queue
+    case mine, favorites, search, queue
 }
 
 /// What the song book can do with a song.
@@ -521,6 +523,8 @@ struct KTVSongBook: View {
     @FocusState private var typing: Bool
     @State private var hovered: String?
     @State private var removing: SavedSong?
+    @ObservedObject private var favorites = MusicFavorites.shared
+    @AppStorage("songBookFavoriteSource") private var favoriteSource = FavoriteSong.Source.appleMusic
 
     private var k: CGFloat { min(2.2, max(0.62, size.height / 400)) }
 
@@ -531,6 +535,7 @@ struct KTVSongBook: View {
             VStack(spacing: 0) {
                 switch model.bookTab {
                 case .mine: mine
+                case .favorites: favoritesPage
                 case .search: searchPage
                 case .queue: queuePage
                 }
@@ -581,6 +586,7 @@ struct KTVSongBook: View {
     private var tabs: some View {
         HStack(spacing: 6 * k) {
             tab(.mine, tr("我的歌曲 \(library.songs.count)", "My songs · \(library.songs.count)"))
+            tab(.favorites, tr("我的最愛", "Favorites"))
             tab(.search, tr("YouTube 搜尋", "Search YouTube"))
             tab(.queue, tr("待播清單 · \(room.songs.upcoming.count)", "Queue · \(room.songs.upcoming.count)"))
             Spacer(minLength: 0)
@@ -603,7 +609,7 @@ struct KTVSongBook: View {
                          size: 11 * k, color: .white)
             Spacer(minLength: 0)
             if let next = room.songs.upcoming.first {
-                OutlinedText(tr("下一首 ▶ ", "Next ▶ ") + next.track.name, size: 12 * k, color: KTV.cyan)
+                OutlinedText(tr("下一首 ▶ ", "Next ▶ ") + (room.songTitle(next) ?? ""), size: 12 * k, color: KTV.cyan)
                     .frame(maxWidth: size.width * 0.45, alignment: .trailing)
             }
         }
@@ -618,7 +624,14 @@ struct KTVSongBook: View {
             }
             ForEach(Array(library.songs.enumerated()), id: \.element.id) { index, song in
                 row(number: index + 1, code: song.number, id: song.id, title: song.title, detail: savedDetail(song)) {
-                    queueButton(song.video)
+                    // Shows on the row under the pointer, so the list stays calm.
+                    Button(tr("移除", "Remove")) { removing = song }
+                        .buttonStyle(KTVScreenButton(size: 12 * k))
+                        .opacity(hovered == song.id ? 1 : 0)
+                        .allowsHitTesting(hovered == song.id)
+                        .help(tr("從我的歌曲移除", "Remove from My songs"))
+                        .accessibilityLabel(tr("移除「\(song.title)」", "Remove \(song.title)"))
+                    savedQueueButton(song)
                     Button(tr("立即播放", "Play now")) { actions.playSaved(song) }
                         .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                 }
@@ -635,6 +648,102 @@ struct KTVSongBook: View {
         } message: {
             Text(removing?.video != nil ? tr("已儲存的影片會移到垃圾桶。", "Its saved video goes to the Trash.") : tr("檔案會留在原本的位置。", "The file itself stays where it is."))
         }
+    }
+
+    /// Songs you like in Apple Music or Spotify. Each one finds its MV on YouTube.
+    private var favoritesPage: some View {
+        let apple = favoriteSource == .appleMusic
+        let songs = apple ? favorites.apple : favorites.spotify
+        let status = apple ? favorites.appleStatus : favorites.spotifyStatus
+        let connected = apple ? favorites.appleConnected : favorites.spotifyLinked
+        return VStack(spacing: 5 * k) {
+            HStack(spacing: 6 * k) {
+                Button("Apple Music · \(favorites.apple.count)") { favoriteSource = .appleMusic }
+                    .buttonStyle(KTVScreenButton(lit: apple, size: 12 * k))
+                Button("Spotify · \(favorites.spotify.count)") { favoriteSource = .spotify }
+                    .buttonStyle(KTVScreenButton(lit: !apple, size: 12 * k))
+                Spacer(minLength: 0)
+                if status == .loading {
+                    OutlinedText(tr("更新中…", "Updating…"), size: 11 * k, color: KTV.cyan)
+                }
+                if connected {
+                    Button(tr("重新整理", "Refresh")) { apple ? favorites.refreshApple() : favorites.refreshSpotify() }
+                        .buttonStyle(KTVScreenButton(size: 11 * k))
+                        .disabled(status == .loading)
+                    Button(tr("中斷連接", "Disconnect")) { apple ? favorites.disconnectApple() : favorites.disconnectSpotify() }
+                        .buttonStyle(KTVScreenButton(size: 11 * k))
+                }
+            }
+            list {
+                if case .failed(let problem) = status { message("⚠︎ " + problem) }
+                if !connected {
+                    if apple { appleMusicSetup } else { spotifySetup }
+                } else if songs.isEmpty, status == .loading {
+                    message(tr("載入中…", "Loading…"))
+                }
+                ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                    row(number: index + 1, id: song.id, title: song.title, detail: song.artist) {
+                        Button(tr("找 MV", "Find MV")) { findMV(song) }
+                            .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
+                    }
+                }
+            }
+        }
+    }
+
+    private var appleMusicSetup: some View {
+        VStack(alignment: .leading, spacing: 6 * k) {
+            message(tr("讀取這台 Mac「音樂」App 裡你喜好（☆）和常聽的歌。要包含在 iPhone 上加的喜好，兩邊都要開「同步資料庫」。",
+                       "Reads the songs you favorited (☆) and play most in the Music app on this Mac. To include favorites from your iPhone, turn on Sync Library on both."))
+            Button(tr("連接 Apple Music", "Connect Apple Music")) { favorites.refreshApple() }
+                .buttonStyle(KTVScreenButton(lit: true, size: 13 * k))
+                .disabled(favorites.appleStatus == .loading)
+                .padding(.horizontal, 10 * k)
+        }
+    }
+
+    private var spotifySetup: some View {
+        VStack(alignment: .leading, spacing: 6 * k) {
+            message(tr("Spotify 要你自己建一個免費的 App（帳號需要 Premium）：\n1. 打開 Spotify 開發者後台，按 Create app。\n2. Redirect URI 加三個：\(SpotifyAuth.redirectURI)、\(SpotifyAuth.phoneRedirectURI)、\(SpotifyAuth.webRedirectURI)，API 勾 Web API。\n3. 把 Client ID 貼在下面，按「連接 Spotify」。\n4. 朋友要用自己的 Spotify：在 App 的 User Management 加入他們的 email（含你最多 5 人）。",
+                       "Spotify needs a free app of your own (the account needs Premium):\n1. Open the Spotify developer dashboard and click Create app.\n2. Add three Redirect URIs: \(SpotifyAuth.redirectURI), \(SpotifyAuth.phoneRedirectURI) and \(SpotifyAuth.webRedirectURI), and tick Web API.\n3. Paste its Client ID below and click Connect Spotify.\n4. For friends to use their own Spotify, add their emails under User Management (5 people at most, you included)."))
+            HStack(spacing: 6 * k) {
+                Link(destination: URL(string: "https://developer.spotify.com/dashboard")!) {
+                    Text(tr("開發者後台 ↗", "Dashboard ↗"))
+                }
+                .buttonStyle(KTVScreenButton(size: 12 * k))
+                Button(tr("複製 Redirect URI", "Copy Redirect URIs")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString([SpotifyAuth.redirectURI, SpotifyAuth.phoneRedirectURI, SpotifyAuth.webRedirectURI].joined(separator: "\n"), forType: .string)
+                }
+                .buttonStyle(KTVScreenButton(size: 12 * k))
+            }
+            .padding(.horizontal, 10 * k)
+            HStack(spacing: 6 * k) {
+                TextField("", text: $favorites.spotifyClientID, prompt: Text("Client ID").foregroundStyle(.white.opacity(0.65)))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13 * k, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .onSubmit { favorites.connectSpotify() }
+                    .padding(.horizontal, 8 * k)
+                    .padding(.vertical, 5 * k)
+                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4 * k))
+                    .overlay(RoundedRectangle(cornerRadius: 4 * k).strokeBorder(KTV.yellow, lineWidth: 1.5))
+                Button(tr("連接 Spotify", "Connect Spotify")) { favorites.connectSpotify() }
+                    .buttonStyle(KTVScreenButton(lit: true, size: 13 * k))
+                    .disabled(favorites.spotifyClientID.trimmingCharacters(in: .whitespaces).isEmpty || favorites.spotifyStatus == .loading)
+            }
+            .padding(.horizontal, 10 * k)
+            if favorites.spotifyStatus == .loading {
+                message(tr("請在瀏覽器裡登入 Spotify 並按「同意」。", "Sign in to Spotify in your browser and click Agree."))
+            }
+        }
+    }
+
+    /// Searches YouTube for a favorite's MV, on the search page.
+    private func findMV(_ song: FavoriteSong) {
+        query = song.searchText
+        model.bookTab = .search
+        if search.hasKey { search.search(query) }
     }
 
     private var searchPage: some View {
@@ -664,7 +773,7 @@ struct KTVSongBook: View {
                 } else {
                     ForEach(Array(saved.enumerated()), id: \.element.id) { index, song in
                         row(number: index + 1, code: song.number, id: song.id, title: song.title, detail: tr("我的歌曲 · ", "My songs · ") + savedDetail(song)) {
-                            queueButton(song.video)
+                            savedQueueButton(song)
                             Button(tr("立即播放", "Play now")) { actions.playSaved(song) }
                                 .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                         }
@@ -711,6 +820,9 @@ struct KTVSongBook: View {
         } else if let video {
             Button(tr("加入待播", "+ Queue")) { actions.add(video) }
                 .buttonStyle(KTVScreenButton(size: 12 * k))
+            Button(tr("插播", "Next")) { room.addSongNext(KaraokeTrack(video: video)) }
+                .buttonStyle(KTVScreenButton(size: 12 * k))
+                .help(tr("排在下一首播放", "Play it right after the current song"))
         }
     }
 
@@ -724,7 +836,7 @@ struct KTVSongBook: View {
     private var queuePage: some View {
         list {
             if let current = room.songs.current {
-                row(number: 0, id: "now", title: current.track.name, detail: tr("正在播放 ▶", "Playing ▶")) {
+                row(number: 0, id: "now", title: room.songTitle(current) ?? "", detail: tr("正在播放 ▶", "Playing ▶")) {
                     if let next = room.songs.upcoming.first {
                         Button(tr("切歌", "Skip")) { room.advanceSong(expected: next.id) }
                             .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
@@ -735,10 +847,15 @@ struct KTVSongBook: View {
                 message(tr("待播清單是空的。從「我的歌曲」或「YouTube 搜尋」加歌。", "The queue is empty. Add a song from My songs or Search YouTube."))
             }
             ForEach(Array(room.songs.upcoming.enumerated()), id: \.element.id) { index, entry in
-                row(number: index + 1, id: entry.id.uuidString, title: entry.track.name, detail: queueDetail(entry)) {
+                row(number: index + 1, id: entry.id.uuidString, title: room.songTitle(entry) ?? "", detail: queueDetail(entry)) {
                     if index == 0, room.songs.current == nil {
                         Button(tr("開始", "Play")) { room.advanceSong(expected: entry.id) }
                             .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
+                    }
+                    if index > 0 {
+                        Button(tr("插播", "Next")) { room.moveSongToFront(entry.id) }
+                            .buttonStyle(KTVScreenButton(size: 12 * k))
+                            .help(tr("移到下一首", "Move it to play next"))
                     }
                     Button(tr("刪除", "Remove")) { room.removeSong(entry.id) }
                         .buttonStyle(KTVScreenButton(size: 12 * k))
@@ -804,6 +921,20 @@ struct KTVSongBook: View {
         room.songs.current?.video == video || room.songs.upcoming.contains { $0.video == video }
     }
 
+    @ViewBuilder private func savedQueueButton(_ song: SavedSong) -> some View {
+        if let video = song.video {
+            queueButton(video)
+        } else {
+            let id = song.phoneID
+            let queued = room.songs.current?.savedID == id || room.songs.upcoming.contains { $0.savedID == id }
+            Button(queued ? tr("已點 ✓", "Queued ✓") : tr("加入待播", "Add to queue")) {
+                room.addSavedSong(id, next: false)
+            }
+            .buttonStyle(KTVScreenButton(size: 12 * k))
+            .disabled(queued)
+        }
+    }
+
     private func savedDetail(_ song: SavedSong) -> String {
         if BackingTracks.isBacking(song) { return tr("伴奏版", "Backing track") }
         guard let audio = song.preparedAudio else { return tr("原唱", "With vocals") }
@@ -813,8 +944,9 @@ struct KTVSongBook: View {
     }
 
     private func queueDetail(_ entry: KaraokeQueue.Entry) -> String {
-        if let song = library.song(for: entry.video) { return tr("可唱 · ", "Ready · ") + savedDetail(song) }
-        guard let item = downloader.download(for: entry.video) else { return tr("等待下載", "Waiting to download") }
+        if let song = library.song(for: entry) { return tr("可唱 · ", "Ready · ") + savedDetail(song) }
+        guard let video = entry.video else { return tr("找不到檔案", "File unavailable") }
+        guard let item = downloader.download(for: video) else { return tr("等待下載", "Waiting to download") }
         switch item.state {
         case .waiting, .starting: return tr("等待下載", "Waiting to download")
         case .saving, .finishing: return tr("下載中 \(Int(item.progress * 100))%", "Downloading \(Int(item.progress * 100))%")
@@ -850,7 +982,12 @@ struct KTVScreenMarks: View {
     let problem: String?
     let opening: Bool
 
-    private var k: CGFloat { min(2.2, max(0.6, size.height / 400)) }
+    private var k: CGFloat { Self.scale(for: size) }
+
+    /// How big the screen's marks are drawn for a TV screen of this size.
+    static func scale(for size: CGSize) -> CGFloat { min(2.2, max(0.6, size.height / 400)) }
+    /// About how tall the 下一首 ticker is at scale `k`, so things on the screen can sit above it.
+    static func tickerHeight(_ k: CGFloat) -> CGFloat { 22 * k }
 
     var body: some View {
         let saved: Bool = { if case .saved = tv { return true } else { return false } }()
@@ -881,18 +1018,20 @@ struct KTVScreenMarks: View {
                 }
                 .padding(8 * k)
                 Spacer(minLength: 0)
-                // The ticker along the bottom.
-                HStack(spacing: 8 * k) {
-                    OutlinedText(tr("下一首", "Up next"), size: 11 * k, color: KTV.cyan)
-                    OutlinedText(nextTitle ?? tr("已點 0 首 · 請點歌", "Queue empty · Pick a song"), size: 12 * k, color: KTV.yellow)
-                    Spacer(minLength: 0)
+                if let nextTitle {
+                    HStack(spacing: 8 * k) {
+                        Text(tr("下一首", "UP NEXT")).font(KTVType.key(11 * k)).foregroundStyle(KTV.vfd)
+                        Text(nextTitle).font(KTVType.key(12 * k)).foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9 * k).padding(.vertical, 3 * k)
+                    .background(KTV.navy.opacity(0.92), in: RoundedRectangle(cornerRadius: 4 * k))
+                    .overlay(RoundedRectangle(cornerRadius: 4 * k).strokeBorder(KTV.gold.opacity(0.55)))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(5 * k)
+                    // Leave the embedded YouTube player's own seek bar exposed.
+                    .offset(y: saved ? 0 : -28 * k)
                 }
-                .padding(.horizontal, 10 * k)
-                .padding(.vertical, 3 * k)
-                .background(LinearGradient(colors: [KTV.deepBlue.opacity(0.85), KTV.navy.opacity(0.85)], startPoint: .top, endPoint: .bottom))
-                .overlay(alignment: .top) { Rectangle().fill(KTV.gold.opacity(0.8)).frame(height: 1) }
-                // Leave the embedded YouTube player's own seek bar exposed.
-                .offset(y: saved ? 0 : 32 * k)
             }
             if saved, !deck.isPlaying, !opening, deck.duration > 0 {
                 OutlinedText(tr("❚❚ 暫停", "❚❚ Paused"), size: 34 * k, color: .white)
@@ -914,30 +1053,53 @@ struct KTVScreenMarks: View {
     }
 }
 
-/// The same room ticket on every page, with a white margin around the code for phone cameras.
+/// One room code, with a white margin for phone cameras.
 struct PairingBadge: View {
     @ObservedObject var room: RoomHost
     var side: CGFloat = 108
+    var embedded = false
+    var compact = false
 
     var body: some View {
         if let code = room.pairingCode {
             let linked = room.status == .live || room.status == .connected
+            let hasWeb = room.webRemoteURL != nil
             VStack(spacing: 5) {
                 Image(nsImage: code).interpolation(.none).resizable()
                     .frame(width: side, height: side)
                     .padding(10)
                     .background(.white, in: RoundedRectangle(cornerRadius: 4))
-                    .accessibilityLabel(tr("包廂配對 QR Code", "Room pairing QR code"))
-                Text(linked ? tr("iPhone 已連線", "iPhone linked") : tr("掃描配對", "Pair iPhone"))
-                    .font(KTVType.key(14)).foregroundStyle(KTV.yellow)
-                Text("Roomtone Mic").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.ink)
+                    .accessibilityLabel(tr("包廂 QR Code", "Room QR code"))
+                if hasWeb {
+                    Label(compact ? tr("相機 · 遙控", "Camera · Remote") : tr("相機 · 網頁遙控", "Camera · Web remote"),
+                          systemImage: "camera.fill")
+                        .foregroundStyle(KTV.cyan)
+                        .padding(.horizontal, 8)
+                }
+                Label(compact ? tr("App · 配對", "App · Pair mic") : tr("Roomtone Mic · 麥克風", "Roomtone Mic · Microphone"),
+                      systemImage: "mic.fill")
+                    .foregroundStyle(KTV.yellow)
+                    .padding(.horizontal, 8)
+                if linked, embedded {
+                    Label(tr("iPhone 已連線", "iPhone linked"), systemImage: "checkmark.circle")
+                        .foregroundStyle(KTV.vfd)
+                }
             }
-            .padding(.bottom, 9)
-            .background(KTV.navy.opacity(0.96), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(KTV.gold.opacity(0.75)))
-            .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
-            .help(linked ? tr("如需更換手機，請先在擴大機中斷連線。", "Disconnect the current iPhone on the mixer before switching phones.")
+            .font(.system(size: 12, weight: .semibold))
+            .padding(.bottom, embedded ? 0 : 9)
+            .background(embedded ? .clear : KTV.navy.opacity(0.96), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(KTV.gold.opacity(embedded ? 0 : 0.75)))
+            .help(hasWeb ? tr("同一個 Wi-Fi 下，用手機相機掃描開啟網頁遙控，或用 Roomtone Mic 掃描配對麥克風。",
+                              "On the same Wi-Fi, scan with your camera for the web remote or with Roomtone Mic to pair the mic.")
                          : tr("連上相同的 Wi-Fi，再用 Roomtone Mic 掃描。", "Join the same Wi-Fi and scan with Roomtone Mic."))
+            .contextMenu {
+                if let url = room.webRemoteURL {
+                    Button(tr("拷貝網頁遙控網址", "Copy web remote link")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                    }
+                }
+            }
         }
     }
 }
@@ -1486,7 +1648,7 @@ struct AmpFaceplate: View {
             if let pairingCode {
                 Image(nsImage: pairingCode).interpolation(.none).resizable()
                     .frame(width: 104, height: 104).padding(9).background(.white)
-                    .accessibilityLabel(tr("配對 QR Code", "Pairing QR code"))
+                    .accessibilityLabel(tr("包廂 QR Code", "Room QR code"))
             }
             switch room.status {
             case .failed(let message):
@@ -1498,6 +1660,9 @@ struct AmpFaceplate: View {
             case .connected, .live:
                 VStack(spacing: 12) {
                     Text(room.status.label).font(KTVType.key(18))
+                    if room.webRemoteURL != nil {
+                        Text(tr("相機掃描 · 網頁遙控", "Camera · Web remote")).font(KTVType.key(14))
+                    }
                     Button(tr("中斷 iPhone 連線", "Disconnect iPhone")) { room.dropPhone() }
                         .font(KTVType.key(16))
                         .buttonStyle(PanelKey(color: .grey, width: 172, height: 44))
@@ -1507,8 +1672,13 @@ struct AmpFaceplate: View {
                     Text(tr("連接 iPhone", "Pair iPhone"))
                         .font(.system(size: 20, weight: .heavy))
                         .foregroundStyle(KTV.red)
-                    Text(tr("在同一個 Wi-Fi 下，用 Roomtone Mic 掃描。", "On the same Wi-Fi, scan with Roomtone Mic."))
-                        .font(.system(size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    if room.webRemoteURL != nil {
+                        Text(tr("Roomtone Mic 掃描配對\n相機掃描開啟網頁遙控", "Roomtone Mic · Pair mic\nCamera · Web remote"))
+                            .font(.system(size: 14, weight: .medium))
+                    } else {
+                        Text(tr("在同一個 Wi-Fi 下，用 Roomtone Mic 掃描。", "On the same Wi-Fi, scan with Roomtone Mic."))
+                            .font(.system(size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    }
                     Button(copied ? tr("已複製 ✓", "Copied ✓") : tr("複製配對碼", "Copy code")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(room.ticket.code, forType: .string)

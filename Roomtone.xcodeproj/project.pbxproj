@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A115ED4A917843809D1893E4 /* MusicServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115ED4A917843809D1893E3 /* MusicServices.swift */; };
+		FA7E50000000000000000C02 /* SpotifyAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7E50000000000000000C01 /* SpotifyAPI.swift */; };
+		FA7E50000000000000000C03 /* SpotifyAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7E50000000000000000C01 /* SpotifyAPI.swift */; };
+		FA7E50000000000000000D02 /* PhoneMusic.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7E50000000000000000D01 /* PhoneMusic.swift */; };
+		A115ED4A917843809D1893E2 /* MusicFavorites.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115ED4A917843809D1893E0 /* MusicFavorites.swift */; };
+		A115ED4A917843809D1893E1 /* MusicFavorites.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115ED4A917843809D1893E0 /* MusicFavorites.swift */; };
 		EAAF68E0700045CABA702A03 /* KaraokeQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */; };
 		5E1D7A21C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */; };
 		5E1D7A22C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */; };
@@ -18,6 +24,11 @@
 		2B45C2FDA829CFE74FFB45AF /* RoomWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */; };
 		39ACAD3E9D0D1624087DA7A0 /* HostAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0F301AB459D23B3FE24AC6D /* HostAudio.swift */; };
 		56E2CF4F01419A617CBD38E6 /* VocalNoiseReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */; };
+		A11CE0000000000000000002 /* WebRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000001 /* WebRemote.swift */; };
+		C4EE25000000000000000011 /* Cheers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4EE25000000000000000001 /* Cheers.swift */; };
+		C4EE25000000000000000012 /* Cheers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4EE25000000000000000001 /* Cheers.swift */; };
+		C4EE25000000000000000013 /* CheersOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4EE25000000000000000002 /* CheersOverlay.swift */; };
+		C4EE25000000000000000014 /* CheersPhoneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4EE25000000000000000003 /* CheersPhoneView.swift */; };
 		5C7DA12675863AB340D91E9A /* RoomMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */; };
 		19C7555128DDE817B63B1130 /* Language.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C7555128DDE817B63B1132 /* Language.swift */; };
 		63B61C0041E89897FE61FA72 /* RoomMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */; };
@@ -57,6 +68,10 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A115ED4A917843809D1893E3 /* MusicServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServices.swift; sourceTree = "<group>"; };
+		FA7E50000000000000000C01 /* SpotifyAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyAPI.swift; sourceTree = "<group>"; };
+		FA7E50000000000000000D01 /* PhoneMusic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMusic.swift; sourceTree = "<group>"; };
+		A115ED4A917843809D1893E0 /* MusicFavorites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicFavorites.swift; sourceTree = "<group>"; };
 		A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KaraokeQueue.swift; sourceTree = "<group>"; };
 		5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeSearch.swift; sourceTree = "<group>"; };
 		5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeAPIKey.swift; sourceTree = "<group>"; };
@@ -98,6 +113,10 @@
 		DA7471F48C14DCEF684BD48A /* MicClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicClient.swift; sourceTree = "<group>"; };
 		E0F301AB459D23B3FE24AC6D /* HostAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAudio.swift; sourceTree = "<group>"; };
 		7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalNoiseReducer.swift; sourceTree = "<group>"; };
+		A11CE0000000000000000001 /* WebRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRemote.swift; sourceTree = "<group>"; };
+		C4EE25000000000000000001 /* Cheers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Cheers.swift; sourceTree = "<group>"; };
+		C4EE25000000000000000002 /* CheersOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheersOverlay.swift; sourceTree = "<group>"; };
+		C4EE25000000000000000003 /* CheersPhoneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheersPhoneView.swift; sourceTree = "<group>"; };
 		F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicCapture.swift; sourceTree = "<group>"; };
 		F9BF7F88A067F556978A5407 /* YouTubePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubePlayer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -134,10 +153,13 @@
 			isa = PBXGroup;
 			children = (
 				A89D8BFF44044BDBAABB0961 /* KaraokeQueue.swift */,
+				A115ED4A917843809D1893E0 /* MusicFavorites.swift */,
+				FA7E50000000000000000C01 /* SpotifyAPI.swift */,
 				3FF421F011F8E2BA2D3AA94F /* AudioRing.swift */,
 				CC3A82020241D16EFFFFB5A2 /* Palette.swift */,
 				CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */,
 				5E1D7A20C4B94F0E9A3B7C11 /* YouTubeSearch.swift */,
+				C4EE25000000000000000001 /* Cheers.swift */,
 				5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */,
 				49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */,
 				19C7555128DDE817B63B1132 /* Language.swift */,
@@ -173,6 +195,9 @@
 				7B3E9D10A2C44F0E8D5A6B01 /* VideoDownloader.swift */,
 				E0F301AB459D23B3FE24AC6D /* HostAudio.swift */,
 				7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */,
+				A11CE0000000000000000001 /* WebRemote.swift */,
+				A115ED4A917843809D1893E3 /* MusicServices.swift */,
+				C4EE25000000000000000002 /* CheersOverlay.swift */,
 				9FD6A927EB4632128D9E783E /* RoomHost.swift */,
 				6E2FEA26AC6F08065CEF61EE /* RoomtoneHostApp.swift */,
 				F9BF7F88A067F556978A5407 /* YouTubePlayer.swift */,
@@ -189,9 +214,11 @@
 			children = (
 				F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */,
 				DA7471F48C14DCEF684BD48A /* MicClient.swift */,
+				C4EE25000000000000000003 /* CheersPhoneView.swift */,
 				5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */,
 				7D2E5A10C3B84F1E9A6B0001 /* RemoteModel.swift */,
 				7D2E5A10C3B84F1E9A6B0002 /* RemoteView.swift */,
+				FA7E50000000000000000D01 /* PhoneMusic.swift */,
 				7D2E5A10C3B84F1E9A6B0003 /* CordedMicView.swift */,
 				7D2E5A10C3B84F1E9A6B0004 /* Depth.swift */,
 				8AD94874EBD00DB14C19C597 /* VoiceSender.swift */,
@@ -297,6 +324,9 @@
 				E5039D9DE4697A12797B553B /* AudioRing.swift in Sources */,
 				22E83239A409B3A8E535DC8B /* Palette.swift in Sources */,
 				EAAF68E0700045CABA702A03 /* KaraokeQueue.swift in Sources */,
+				A115ED4A917843809D1893E1 /* MusicFavorites.swift in Sources */,
+				FA7E50000000000000000C02 /* SpotifyAPI.swift in Sources */,
+				FA7E50000000000000000D02 /* PhoneMusic.swift in Sources */,
 				2B45C2FDA829CFE74FFB45AF /* RoomWire.swift in Sources */,
 				5E1D7A21C4B94F0E9A3B7C11 /* YouTubeSearch.swift in Sources */,
 				5E1D7A24C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */,
@@ -310,6 +340,8 @@
 				7D2E5A11C3B84F1E9A6B0003 /* CordedMicView.swift in Sources */,
 				7D2E5A11C3B84F1E9A6B0004 /* Depth.swift in Sources */,
 				687F2AF4D6B8C51B22600853 /* VoiceSender.swift in Sources */,
+				C4EE25000000000000000012 /* Cheers.swift in Sources */,
+				C4EE25000000000000000014 /* CheersPhoneView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -337,10 +369,16 @@
 				7B3E9D11A2C44F0E8D5A6B01 /* VideoDownloader.swift in Sources */,
 				39ACAD3E9D0D1624087DA7A0 /* HostAudio.swift in Sources */,
 				56E2CF4F01419A617CBD38E6 /* VocalNoiseReducer.swift in Sources */,
+				A11CE0000000000000000002 /* WebRemote.swift in Sources */,
+				A115ED4A917843809D1893E4 /* MusicServices.swift in Sources */,
 				CCC0BB67EB486472DEACD892 /* RoomHost.swift in Sources */,
 				D758A4B83A637D3B02B43352 /* RoomtoneHostApp.swift in Sources */,
 				53A7A1887FF946E9AFF1D6E9 /* KaraokeQueue.swift in Sources */,
+				A115ED4A917843809D1893E2 /* MusicFavorites.swift in Sources */,
+				FA7E50000000000000000C03 /* SpotifyAPI.swift in Sources */,
 				ED4939CC0D00CB9D0A7272DF /* YouTubePlayer.swift in Sources */,
+				C4EE25000000000000000011 /* Cheers.swift in Sources */,
+				C4EE25000000000000000013 /* CheersOverlay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

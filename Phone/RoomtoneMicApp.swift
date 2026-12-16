@@ -28,6 +28,7 @@ private struct PhoneRoot: View {
     @StateObject private var model = RemoteModel()
     @StateObject private var history = SongHistory()
     @State private var mic = false
+    @ObservedObject private var cheers = CheersCenter.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 
@@ -36,6 +37,11 @@ private struct PhoneRoot: View {
             RemoteView(client: client, model: model, history: history, flip: flip)
         } back: {
             CordedMicView(client: client, flip: flip)
+        }
+        .overlay {
+            if cheers.raising {
+                CheersPhoneView(client: client).transition(.opacity)
+            }
         }
         .overlay { FilmGrain() }
         .background(Color.black.ignoresSafeArea())
@@ -49,10 +55,10 @@ private struct PhoneRoot: View {
             #endif
         }
         .onChange(of: phase) { _, now in
-            if now == .active && !reduceMotion { Tilt.shared.start() } else { Tilt.shared.stop() }
+            if now == .active && (!reduceMotion || cheers.raising) { Tilt.shared.start() } else { Tilt.shared.stop() }
         }
         .onChange(of: reduceMotion) { _, reduced in
-            if reduced { Tilt.shared.stop() } else if phase == .active { Tilt.shared.start() }
+            if phase == .active && (!reduced || cheers.raising) { Tilt.shared.start() } else { Tilt.shared.stop() }
         }
         .onChange(of: client.state) { _, state in
             if state != .ready && state != .live { mic = false }
@@ -63,7 +69,7 @@ private struct PhoneRoot: View {
 
     private var queueNames: [String] {
         guard let queue = client.songs else { return [] }
-        return ([queue.current].compactMap { $0 } + queue.upcoming).map { $0.id.uuidString + $0.track.name }
+        return ([queue.current].compactMap { $0 } + queue.upcoming).map { $0.id.uuidString + ($0.track?.name ?? "") }
     }
 
     private func flip() {
@@ -71,7 +77,7 @@ private struct PhoneRoot: View {
     }
 }
 
-/// Two faces of one card that turns over around its vertical middle.
+/// Two faces of one card that turns over end over end, like the phone turned over to sing.
 private struct FlipCard<Front: View, Back: View>: View, Animatable {
     var angle: Double
     @ViewBuilder let front: () -> Front
@@ -90,12 +96,12 @@ private struct FlipCard<Front: View, Back: View>: View, Animatable {
                 .allowsHitTesting(!showingBack)
                 .accessibilityHidden(showingBack)
             back()
-                .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
+                .rotation3DEffect(.degrees(180), axis: (x: 1, y: 0, z: 0))
                 .opacity(showingBack ? 1 : 0)
                 .allowsHitTesting(showingBack)
                 .accessibilityHidden(!showingBack)
         }
-        .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
+        .rotation3DEffect(.degrees(angle), axis: (x: 1, y: 0, z: 0), perspective: 0.35)
     }
 }
 

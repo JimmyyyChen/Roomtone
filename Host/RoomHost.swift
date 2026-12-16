@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreImage.CIFilterBuiltins
 import Foundation
 import Network
@@ -20,13 +21,19 @@ final class RoomHost: ObservableObject {
     }
 
     let ticket = RoomTicket()
-    lazy var pairingCode: NSImage? = {
+    @Published var webRemoteURL: URL? {
+        didSet { pairingCode = makePairingCode() }
+    }
+    private(set) lazy var pairingCode = makePairingCode()
+
+    private func makePairingCode() -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(ticket.code.utf8)
+        filter.message = Data(ticket.qrPayload(webRemoteURL: webRemoteURL).utf8)
+        filter.correctionLevel = "M"
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 5, y: 5)),
               let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return NSImage(cgImage: image, size: output.extent.size)
-    }()
+    }
 
     @Published private(set) var status = Status.starting
     @Published private(set) var peak: Double = 0
@@ -48,12 +55,44 @@ final class RoomHost: ObservableObject {
     private var lastMixerEdit: UInt32 = 0
     private var songRevision: UInt32 = 0
     private var lastSongEdit: UInt32 = 0
+    private var lastCheers: UInt32 = 0
+    private var phoneToast: UUID?
+    private var toastObserver: AnyCancellable?
     /// My songs on this Mac, for the phone's song book.
     private var library: [LibrarySong] = []
     private var libraryRevision: UInt32 = 0
+    /// Apple Music and Spotify favorites on this Mac, for the song books on the phone and the web remote.
+    private(set) var favorites: [FavoriteSong] = []
+    private var favoritesRevision: UInt32 = 0
+    /// The room's Spotify app, for friends signing in on the phone or the web remote.
+    private(set) var spotifyClientID: String?
     private var heartbeats = 0
-    /// Sings a song from My songs that the phone picked (插播), by its `LibrarySong` id.
+    /// Sings a song from My songs that the phone picked, by its `LibrarySong` id.
     var onPlaySaved: ((String) -> Void)?
+    /// A remote key that works the song on stage: pause, key, vocals, lyrics and so on.
+    var onControl: ((PlayerControl) -> Void)?
+    /// A remote lined the lyrics up: the new shift, in seconds.
+    var onLyricsTiming: ((Double) -> Void)?
+    /// The song on stage, for the phone's remote.
+    private var player = PlayerState()
+    /// What the phone's remote just did, shown on the TV for a moment like a KTV machine's on-screen text.
+    @Published private(set) var remoteNotice: RemoteNotice?
+    private var clearNotice: DispatchWorkItem?
+
+    struct RemoteNotice: Equatable {
+        let id = UUID()
+        let text: String
+        var detail: String?
+    }
+
+    /// Shows what the remote did on the TV for a couple of seconds.
+    func announce(_ text: String, _ detail: String? = nil) {
+        remoteNotice = RemoteNotice(text: text, detail: detail)
+        clearNotice?.cancel()
+        let clear = DispatchWorkItem { [weak self] in self?.remoteNotice = nil }
+        clearNotice = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: clear)
+    }
     private var lastSeen = 0.0
     private var lastVoice = 0.0
     private var lastMeter = 0.0
@@ -62,6 +101,7 @@ final class RoomHost: ObservableObject {
 
     func start() {
         guard listener == nil else { return }
+        toastObserver = CheersCenter.shared.$revision.dropFirst().sink { [weak self] _ in self?.sendCheersState() }
         status = .starting
         do {
             try audio.start()
@@ -119,6 +159,114 @@ final class RoomHost: ObservableObject {
         songsChanged()
     }
 
+    /// 插播: the song plays next, ahead of the others in line.
+    func addSongNext(_ track: KaraokeTrack) {
+        songs.addNext(track)
+        songsChanged()
+    }
+
+    /// 插播 for a waiting song: it moves to the front of the line.
+    func moveSongToFront(_ id: KaraokeQueue.Entry.ID) {
+        guard songs.moveToFront(id) else { return }
+        songsChanged()
+    }
+
+    /// Does what a remote asked, the phone app's or the web page's, and says so on the TV.
+    func perform(_ command: SongCommand) {
+        switch command {
+        case .add(let video):
+            guard !isQueued(video) else { return }
+            let track = KaraokeTrack(video: video)
+            addSong(track)
+            announce(tr("已加入待播", "ADDED TO QUEUE"), songTitle(songs.upcoming.last))
+        case .addSaved(let id):
+            addSavedSong(id, next: false)
+        case .next(let expected):
+            guard songs.upcoming.first?.id == expected else { return }
+            let name = songTitle(songs.upcoming.first)
+            advanceSong(expected: expected)
+            announce(tr("切歌 ▶▶", "SKIP ▶▶"), name)
+        case .play(let video):
+            let track = KaraokeTrack(video: video)
+            loadSong(track, autoplay: true)
+            announce(tr("立即播放", "PLAY NOW"), track.name)
+        case .playSaved(let id):
+            onPlaySaved?(id)
+            announce(tr("立即播放", "PLAY NOW"), library.first { $0.id == id }?.title)
+        case .addNext(let video):
+            guard !isQueued(video) else { return }
+            let track = KaraokeTrack(video: video)
+            addSongNext(track)
+            announce(tr("插播", "PLAYS NEXT"), track.name)
+        case .addSavedNext(let id):
+            addSavedSong(id, next: true)
+        case .moveToFront(let id):
+            let name = songTitle(songs.upcoming.first { $0.id == id })
+            moveSongToFront(id)
+            announce(tr("插播", "PLAYS NEXT"), name)
+        case .remove(let id):
+            let name = songTitle(songs.upcoming.first { $0.id == id })
+            removeSong(id)
+            announce(tr("刪除", "REMOVED"), name)
+        case .control(let control): onControl?(control)
+        case .lyricsTiming(let offset):
+            onLyricsTiming?(offset)
+            announce(tr("歌詞對時", "LYRICS TIMING"), LyricsLines.label(offset))
+        }
+    }
+
+    private func isQueued(_ video: YouTubeVideo) -> Bool {
+        songs.current?.video == video || songs.upcoming.contains { $0.video == video }
+    }
+
+    func addSavedSong(_ id: String, next: Bool) {
+        guard let song = library.first(where: { $0.id == id }) else { return }
+        if let video = song.video {
+            perform(next ? .addNext(video) : .add(video))
+            return
+        }
+        guard songs.current?.savedID != id, !songs.upcoming.contains(where: { $0.savedID == id }) else { return }
+        songs.addSaved(id, next: next)
+        songsChanged()
+        announce(next ? tr("插播", "PLAYS NEXT") : tr("已加入待播", "ADDED TO QUEUE"), song.title)
+    }
+
+    func songTitle(_ entry: KaraokeQueue.Entry?) -> String? { entry?.title(in: library) }
+
+    /// A level or voice sound set from a remote, said on the TV.
+    func remoteLevel(_ control: MixerControl, _ level: Double) {
+        let before = mixer
+        setLevel(control, level)
+        announceMixer(from: before)
+    }
+
+    func remoteSound(_ preset: VoicePreset) {
+        let before = mixer
+        setVoicePreset(preset)
+        announceMixer(from: before)
+    }
+
+    /// The song on stage and My songs, for the web remote.
+    var playerState: PlayerState { player }
+    var librarySongs: [LibrarySong] { library }
+
+    /// The lyrics on stage, which the phone gets once per song.
+    private var lyrics: LyricsSheet?
+    var lyricsID: String? { lyrics?.id }
+
+    func setLyrics(_ sheet: LyricsSheet?) {
+        guard sheet?.id != lyrics?.id else { return }
+        lyrics = sheet
+        sendLyrics()
+    }
+
+    /// Tells the phone what's on stage. Only changes are sent; heartbeats repeat the latest.
+    func setPlayerState(_ state: PlayerState) {
+        guard state != player else { return }
+        player = state
+        sendPlayerState()
+    }
+
     /// Puts a different video in a waiting song's place, such as a backing track found for it.
     func replaceSong(_ id: KaraokeQueue.Entry.ID, with track: KaraokeTrack) {
         guard songs.replace(id, with: track) else { return }
@@ -129,6 +277,12 @@ final class RoomHost: ObservableObject {
     func loadSong(_ track: KaraokeTrack, autoplay: Bool = false) {
         songs.load(track)
         autoplaySong = autoplay ? songs.current?.id : nil
+        songsChanged()
+    }
+
+    func loadSavedSong(_ id: String) {
+        songs.loadSaved(id)
+        autoplaySong = songs.current?.id
         songsChanged()
     }
 
@@ -150,6 +304,12 @@ final class RoomHost: ObservableObject {
     func setLibrary(_ songs: [LibrarySong]) {
         guard songs != library else { return }
         library = songs
+        var updated = self.songs
+        updated.removeUnavailableFiles(Set(songs.map(\.id)))
+        if updated != self.songs {
+            self.songs = updated
+            songsChanged()
+        }
         libraryRevision &+= 1
         sendLibrary()
     }
@@ -198,6 +358,8 @@ final class RoomHost: ObservableObject {
                 lastSequence = nil
                 lastMixerEdit = 0
                 lastSongEdit = 0
+                lastCheers = 0
+                phoneToast = nil
                 activePeer = connection
                 status = .connected
             }
@@ -206,6 +368,9 @@ final class RoomHost: ObservableObject {
             sendMixerSnapshot()
             sendSongs()
             sendLibrary()
+            sendFavorites()
+            sendPlayerState()
+            sendLyrics()
             return
         }
 
@@ -229,14 +394,20 @@ final class RoomHost: ObservableObject {
             send(.welcome, to: connection, session: packet.session)
             sendMixerSnapshot()
             sendSongs()
+            sendPlayerState()
+            sendCheersState()
             // My songs change rarely: send them again now and then, in case a page was lost.
             heartbeats += 1
             if heartbeats % 4 == 0 { sendLibrary() }
+            if heartbeats % 8 == 4 { sendLyrics() }
+            if heartbeats % 16 == 2 { sendFavorites() }
         case .mixerPatch:
             guard let patch = packet.patch else { return }
             if Int32(bitPattern: packet.sequence &- lastMixerEdit) > 0 {
                 lastMixerEdit = packet.sequence
+                let before = mixer
                 applyMixer(patch.applying(to: mixer))
+                announceMixer(from: before)
             }
             lastSeen = uptime
             sendMixerSnapshot()
@@ -246,16 +417,20 @@ final class RoomHost: ObservableObject {
             if Int32(bitPattern: packet.sequence &- lastSongEdit) > 0 {
                 let revision = songRevision
                 lastSongEdit = packet.sequence
-                switch command {
-                case .add(let video): addSong(KaraokeTrack(video: video))
-                case .next(let expected): advanceSong(expected: expected)
-                case .play(let video): loadSong(KaraokeTrack(video: video), autoplay: true)
-                case .playSaved(let id): onPlaySaved?(id)
-                }
+                perform(command)
                 if revision == songRevision { sendSongs() }
             } else {
                 sendSongs()
             }
+            lastSeen = uptime
+        case .cheers:
+            // Duplicate datagrams get another receipt and never add another guest.
+            if Int32(bitPattern: packet.sequence &- lastCheers) > 0 {
+                lastCheers = packet.sequence
+                phoneToast = nil
+                phoneToast = CheersCenter.shared.join(as: .phone(packet.session))
+            }
+            sendCheersState()
             lastSeen = uptime
         case .leave: close(connection)
         default: break
@@ -263,6 +438,16 @@ final class RoomHost: ObservableObject {
     }
 
     private var uptime: Double { ProcessInfo.processInfo.systemUptime }
+
+    private func sendCheersState() {
+        guard let activePeer, let session, let phoneToast,
+              let state = CheersCenter.shared.snapshot(for: phoneToast),
+              state.phase == .gathering || state.startsIn > -CheersCenter.duration,
+              let payload = try? JSONEncoder().encode(state),
+              let data = RoomPacket(.cheersState, session: session, sequence: lastCheers,
+                                    songPayload: payload).seal(with: ticket.key) else { return }
+        activePeer.send(content: data, completion: .idempotent)
+    }
 
     private func checkActivity() {
         guard let activePeer else { return }
@@ -312,12 +497,76 @@ final class RoomHost: ObservableObject {
         }
     }
 
+    /// Says on the TV which level the remote changed, as a bar like an old TV's volume.
+    private func announceMixer(from before: MixerLevels) {
+        if before.sound != mixer.sound { return announce(tr("音效", "SOUND"), mixer.sound.title) }
+        if before.muted != mixer.muted {
+            return announce(mixer.muted ? tr("麥克風靜音", "MIC MUTED") : tr("麥克風開啟", "MIC ON"))
+        }
+        for control in [MixerControl.music, .mic, .echo, .reverb, .effect, .noiseReduction] where before[control] != mixer[control] {
+            let value = mixer.level(control)
+            let bars = Int((value * 10).rounded())
+            let name: String = switch control {
+            case .music: tr("音樂", "MUSIC")
+            case .mic: tr("麥克風", "MIC")
+            case .echo: tr("迴音", "ECHO")
+            case .reverb: tr("殘響", "REVERB")
+            case .effect: tr("效果", "EFFECT")
+            default: tr("降噪", "CLEANUP")
+            }
+            return announce(name, String(repeating: "█", count: bars) + String(repeating: "░", count: 10 - bars)
+                            + " \(Int((value * 100).rounded()))")
+        }
+    }
+
+    private func sendPlayerState() {
+        guard let activePeer, let session, let payload = try? JSONEncoder().encode(player),
+              let data = RoomPacket(.playerState, session: session, sequence: 0,
+                                    songPayload: payload).seal(with: ticket.key) else { return }
+        activePeer.send(content: data, completion: .idempotent)
+    }
+
+    private func sendLyrics() {
+        guard let activePeer, let session, let lyrics else { return }
+        let encoder = JSONEncoder()
+        for page in LyricsPage.pages(for: lyrics) {
+            guard let payload = try? encoder.encode(page),
+                  let data = RoomPacket(.lyricsPage, session: session, sequence: 0,
+                                        songPayload: payload).seal(with: ticket.key) else { continue }
+            activePeer.send(content: data, completion: .idempotent)
+        }
+    }
+
     private func sendLibrary() {
         guard let activePeer, let session else { return }
         let encoder = JSONEncoder()
         for page in SongLibraryPage.pages(for: library) {
             guard let payload = try? encoder.encode(page),
                   let data = RoomPacket(.songLibraryPage, session: session, sequence: libraryRevision,
+                                        songPayload: payload).seal(with: ticket.key) else { continue }
+            activePeer.send(content: data, completion: .idempotent)
+        }
+    }
+
+    /// Shares Apple Music and Spotify favorites with the phone.
+    func setFavorites(_ songs: [FavoriteSong], spotifyClientID: String?) {
+        guard songs != favorites || spotifyClientID != self.spotifyClientID else { return }
+        favorites = songs
+        self.spotifyClientID = spotifyClientID
+        favoritesRevision &+= 1
+        sendFavorites()
+    }
+
+    private func sendFavorites() {
+        guard let activePeer, let session else { return }
+        // The phone gets the first ones from each service, to keep the network quiet for the mic.
+        let limit = FavoritesPage.limitPerSource
+        let phone = Array(favorites.filter { $0.source == .appleMusic }.prefix(limit))
+            + Array(favorites.filter { $0.source == .spotify }.prefix(limit))
+        let encoder = JSONEncoder()
+        for page in FavoritesPage.pages(for: phone, spotifyClientID: spotifyClientID) {
+            guard let payload = try? encoder.encode(page),
+                  let data = RoomPacket(.favoritesPage, session: session, sequence: favoritesRevision,
                                         songPayload: payload).seal(with: ticket.key) else { continue }
             activePeer.send(content: data, completion: .idempotent)
         }

@@ -25,6 +25,17 @@ final class LyricsStore: ObservableObject {
     @Published var shown: Bool = UserDefaults.standard.object(forKey: "ShowLyrics") as? Bool ?? true {
         didSet { UserDefaults.standard.set(shown, forKey: "ShowLyrics") }
     }
+    /// How big the lyrics are drawn, 1 = normal. Stays the same for the next songs and after quitting.
+    @Published var size: Double = UserDefaults.standard.object(forKey: "LyricsSize") as? Double ?? 1 {
+        didSet { UserDefaults.standard.set(size, forKey: "LyricsSize") }
+    }
+    static let sizeRange: ClosedRange<Double> = 0.6...2.0
+
+    /// Makes the lyrics one step bigger (`steps` > 0) or smaller.
+    func resize(_ steps: Int) {
+        size = min(Self.sizeRange.upperBound, max(Self.sizeRange.lowerBound, ((size + Double(steps) * 0.1) * 10).rounded() / 10))
+    }
+
     /// Seconds each set of lyrics shows later than written; negative shows them earlier.
     @Published private(set) var offsets: [Track.ID: Double] = [:]
     private var preferred: Track.ID?
@@ -95,6 +106,30 @@ final class LyricsStore: ObservableObject {
     func resetTiming() {
         guard let id = selected else { return }
         setOffset(0, for: id)
+    }
+
+    /// Sets the shift of the lyrics showing now, to a tenth of a second, and remembers it for this song.
+    func setTiming(_ seconds: Double) {
+        guard let id = selected else { return }
+        setOffset((seconds * 10).rounded() / 10, for: id)
+    }
+
+    /// When each line of the lyrics showing now starts, in the lyrics' own time.
+    var starts: [Double] { current?.cues.map(\.start) ?? [] }
+
+    /// A short name for the lyrics showing now, the same each time for the same lyrics.
+    var sheetID: String? {
+        guard let track = current else { return nil }
+        // FNV-1a, so it stays the same between launches.
+        var hash: UInt32 = 2_166_136_261
+        for byte in (offsetKey(track.id) + "#\(track.cues.count)").utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
+        return String(hash, radix: 36)
+    }
+
+    /// The lyrics showing now, for the phone.
+    var sheet: LyricsSheet? {
+        guard let id = sheetID, let cues = current?.cues else { return nil }
+        return LyricsSheet(id: id, lines: cues.map { LyricsLine(start: $0.start, text: $0.text.replacingOccurrences(of: "\n", with: " ")) })
     }
 
     private func setOffset(_ value: Double, for id: Track.ID) {
@@ -217,33 +252,245 @@ final class LyricsStore: ObservableObject {
 }
 
 /// The current line in large type over the stage, with the next line under it.
+///
+/// When the lyrics don't match the singing, drag them up or down (or swipe with two fingers): they open into
+/// a short list with a ▶ marker, and the line moved onto the marker is the one sung now. Let go and they stay
+/// that way for this song; 復原 puts them back.
 struct LyricsOverlay: View {
     @ObservedObject var store: LyricsStore
     let position: Double
+    /// Lets the lyrics be dragged into line with the singing.
+    var adjustable = false
+    var stageContrast = false
+    var displayScale: CGFloat = 1
+    /// A click on the lyrics that isn't a drag, and what the hint says it does.
+    var tap: (() -> Void)?
+    var tapHint: String?
+
+    /// How far the lyrics have been dragged, in lines (positive shows later lines).
+    @State private var dragged: Double?
+    @State private var startOffset = 0.0
+    @State private var hovering = false
+    /// After a drag: the shift from before it, so 復原 can put it back.
+    @State private var undo: Double?
+    @State private var undoTask: Task<Void, Never>?
+    @StateObject private var wheel = LyricsScroll()
+
+    private var scale: CGFloat { CGFloat(store.size) * displayScale }
+    private var rowHeight: CGFloat { 30 * scale }
 
     var body: some View {
         let lines = store.lines(at: position)
-        if store.shown, store.current != nil, lines.now != nil || lines.next != nil {
-            VStack(spacing: 6) {
-                Text(lines.now ?? " ")
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(Palette.ink)
-                Text(lines.next ?? " ")
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(Palette.ink.opacity(0.55))
+        if store.shown, store.current != nil {
+            ZStack(alignment: .bottom) {
+                if let dragged {
+                    dragList(dragged)
+                } else if lines.now != nil || lines.next != nil || adjustable {
+                    plain(lines)
+                }
             }
-            .multilineTextAlignment(.center)
-            .lineLimit(2)
-            .minimumScaleFactor(0.6)
-            .shadow(color: .black.opacity(0.8), radius: 4)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 14)
             .frame(maxWidth: .infinity)
-            .background(LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
-            .allowsHitTesting(false)
+            .background {
+                if dragged != nil || lines.now != nil || lines.next != nil {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(stageContrast ? 0.84 : 0.73), location: 0.25),
+                        .init(color: .black.opacity(stageContrast ? 0.88 : 0.79), location: 0.72),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0), .init(color: .black, location: 0.12),
+                            .init(color: .black, location: 0.88), .init(color: .clear, location: 1),
+                        ], startPoint: .leading, endPoint: .trailing)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .top) { if adjustable { banner } }
+            .contentShape(Rectangle())
+            .allowsHitTesting(adjustable)
+            .onHover { inside in
+                hovering = inside
+                inside ? wheel.start(scrolled, ended: release) : wheel.stop()
+            }
+            .onDisappear { wheel.stop() }
+            .gesture(DragGesture(minimumDistance: 4)
+                .onChanged { value in move(by: value.translation.height) }
+                .onEnded { _ in release() })
+            .onTapGesture { tap?() }
+            .pointerStyle(adjustable ? .rowResize : nil)
+            .animation(.easeOut(duration: 0.18), value: dragged == nil)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(lines.now ?? "")
+            .accessibilityAdjustableAction { direction in
+                guard adjustable else { return }
+                store.nudge(direction == .increment ? -0.5 : 0.5)
+            }
         }
+    }
+
+    private func plain(_ lines: (now: String?, next: String?)) -> some View {
+        VStack(spacing: 6 * scale) {
+            Text(lines.now ?? " ")
+                .font(.system(size: 32 * scale, weight: .bold))
+                .foregroundStyle(Palette.ink)
+            Text(lines.next ?? " ")
+                .font(.system(size: 19 * scale, weight: .semibold))
+                .foregroundStyle(Palette.ink.opacity(0.76))
+        }
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .minimumScaleFactor(0.6)
+        .shadow(color: .black, radius: 2, y: 2)
+        .padding(.horizontal, 30)
+        .padding(.vertical, 16 * scale)
+    }
+
+    /// While dragging: a few lines on either side, and a ▶ ◀ marker on the line sung now.
+    private func dragList(_ dragged: Double) -> some View {
+        let starts = store.starts
+        let now = LyricsLines.position(of: position - startOffset, in: starts) + dragged
+        let cues = store.current?.cues ?? []
+        let middle = Int(now.rounded())
+        let shown = max(0, middle - 3)...max(0, min(cues.count - 1, middle + 3))
+        return ZStack {
+            // The marker: the line on it is the one being sung.
+            HStack {
+                Text("▶").foregroundStyle(KTV.gold)
+                Spacer()
+                Text("◀").foregroundStyle(KTV.gold)
+            }
+            .font(.system(size: 18 * scale, weight: .heavy))
+            .padding(.horizontal, 18)
+            .frame(height: rowHeight)
+            .background(KTV.gold.opacity(0.14))
+            ForEach(Array(shown), id: \.self) { index in
+                let distance = Double(index) - now
+                Text(cues.indices.contains(index) ? cues[index].text : "")
+                    .font(.system(size: 24 * scale, weight: abs(distance) < 0.5 ? .bold : .medium))
+                    .foregroundStyle(Palette.ink.opacity(abs(distance) < 0.5 ? 1 : max(0.25, 0.7 - abs(distance) * 0.15)))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 50)
+                    .offset(y: CGFloat(distance) * rowHeight)
+            }
+        }
+        .frame(height: rowHeight * 5)
+        .clipped()
+        .shadow(color: .black.opacity(0.8), radius: 3)
+        .padding(.top, 34 * min(scale, 1.2))
+        .padding(.bottom, 10)
+    }
+
+    /// Above the lyrics: how to line them up (on hover), how far they're moved (while dragging), and 復原.
+    @ViewBuilder private var banner: some View {
+        let label: String? = {
+            if let dragged {
+                let preview = LyricsLines.offset(placing: LyricsLines.position(of: position - startOffset, in: store.starts) + dragged,
+                                                 at: position, starts: store.starts)
+                return tr("把正在唱的那句移到 ▶ ◀ 中間 · ", "Move the line being sung between ▶ ◀ · ") + LyricsLines.label(preview)
+            }
+            if undo != nil { return tr("歌詞已", "Lyrics now ") + LyricsLines.label(store.offset) }
+            if hovering {
+                return tr("歌詞對不上？上下拖動歌詞來對準", "Lyrics off? Drag them up or down to line them up")
+                    + (tapHint.map { " · " + $0 } ?? "")
+            }
+            return nil
+        }()
+        if let label {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.up.and.down").font(.system(size: 12, weight: .heavy))
+                Text(label).font(.system(size: 13, weight: .heavy, design: .monospaced))
+                if let before = undo, dragged == nil {
+                    Button(tr("↶ 復原", "↶ Undo")) {
+                        store.setTiming(before)
+                        undo = nil
+                    }
+                    .buttonStyle(KTVScreenButton(size: 12))
+                }
+            }
+            .foregroundStyle(KTV.osdGreen)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+            .offset(y: -12)
+            .transition(.opacity)
+        }
+    }
+
+    private func move(by points: CGFloat) {
+        guard adjustable, !store.starts.isEmpty else { return }
+        if dragged == nil {
+            startOffset = store.offset
+            undoTask?.cancel()
+            undo = nil
+        }
+        // The lines follow the finger: dragging up brings later lines onto the marker.
+        dragged = Double(-points / rowHeight)
+    }
+
+    private func scrolled(_ total: CGFloat) { move(by: total) }
+
+    private func release() {
+        guard let dragged else { return }
+        let starts = store.starts
+        let target = LyricsLines.position(of: position - startOffset, in: starts) + dragged
+        let before = startOffset
+        store.setTiming(LyricsLines.offset(placing: target, at: position, starts: starts))
+        self.dragged = nil
+        wheel.reset()
+        guard store.offset != before else { return }
+        undo = before
+        undoTask?.cancel()
+        undoTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { undo = nil }
+        }
+    }
+}
+
+/// Two-finger swipes and the scroll wheel over the lyrics, which drag them like the mouse does.
+@MainActor
+final class LyricsScroll: ObservableObject {
+    private var monitor: Any?
+    private var total: CGFloat = 0
+    private var done: DispatchWorkItem?
+
+    func start(_ moved: @escaping (CGFloat) -> Void, ended: @escaping () -> Void) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return event }
+                let step = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 24
+                guard step != 0 else { return nil }
+                self.total += step
+                moved(self.total)
+                // The swipe is over once it rests a moment (or its glide stops).
+                self.done?.cancel()
+                let finish = DispatchWorkItem { [weak self] in
+                    ended()
+                    self?.reset()
+                }
+                self.done = finish
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: finish)
+                return nil
+            }
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        if total != 0 { done?.perform() }
+        done?.cancel()
+        done = nil
+    }
+
+    func reset() {
+        total = 0
+        done?.cancel()
+        done = nil
     }
 }
 
@@ -269,6 +516,8 @@ struct LyricsMenu: View {
                     if store.offset != 0 {
                         Button("Reset Timing (\(String(format: "%+.1f", store.offset)) s)") { store.resetTiming() }
                     }
+                    Divider()
+                    LyricsSizeItems(store: store)
                 }
             } label: {
                 Label(store.shown ? "Lyrics on" : "Lyrics off",
@@ -280,6 +529,24 @@ struct LyricsMenu: View {
             .fixedSize()
             .help(store.shown ? "Hide the lyrics. The arrow chooses the language and timing."
                               : "Show the lyrics. The arrow chooses the language and timing.")
+        }
+    }
+}
+
+/// Menu items that make the lyrics bigger or smaller (⌘+ and ⌘−) and put them back to normal.
+struct LyricsSizeItems: View {
+    @ObservedObject var store: LyricsStore
+
+    var body: some View {
+        Button(tr("歌詞放大（\(Int((store.size * 100).rounded()))%）", "Bigger lyrics (\(Int((store.size * 100).rounded()))%)")) { store.resize(1) }
+            .keyboardShortcut("=", modifiers: .command)
+            .disabled(store.size >= LyricsStore.sizeRange.upperBound)
+        Button(tr("歌詞縮小", "Smaller lyrics")) { store.resize(-1) }
+            .keyboardShortcut("-", modifiers: .command)
+            .disabled(store.size <= LyricsStore.sizeRange.lowerBound)
+        if store.size != 1 {
+            Button(tr("歌詞大小還原", "Normal lyrics size")) { store.size = 1 }
+                .keyboardShortcut("0", modifiers: .command)
         }
     }
 }

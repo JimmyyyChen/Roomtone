@@ -8,20 +8,20 @@ struct FilmLookSettings {
     /// Extra samples for cabinet edges and circular trim, capped on large displays.
     var renderScale: CGFloat = 1.5
     /// Film grain, and how big a grain is in points.
-    var grain: Float = 0.04
+    var grain: Float = 0.028
     var grainSize: Float = 1.15
     /// A red-orange glow that bleeds out around bright lights, like on film.
-    var halation: Float = 0.42
+    var halation: Float = 0.27
     /// Extra blur on top of the low resolution.
-    var softness: Float = 0.12
-    var vignette: Float = 0.32
+    var softness: Float = 0.075
+    var vignette: Float = 0.22
     /// Colors split a little at the edges, like a cheap lens.
-    var fringe: Float = 0.35
-    var saturation: Float = 0.98
+    var fringe: Float = 0.16
+    var saturation: Float = 0.94
     /// The film's frame wobbles a little from frame to frame, in points.
-    var weave: Float = 0.15
+    var weave: Float = 0.065
     /// The whole picture breathes a little brighter and darker.
-    var flicker: Float = 0.018
+    var flicker: Float = 0.009
 }
 
 /// Draws a SceneKit scene and applies a film look:
@@ -59,7 +59,7 @@ final class FilmRenderer {
     }
 
     /// Draws the scene seen from `pointOfView` at `time` into `target` (sized `points` × the target's scale).
-    func draw(scene: SCNScene, pointOfView: SCNNode, time: TimeInterval, points: CGSize,
+    func draw(scene: SCNScene, pointOfView: SCNNode, time: TimeInterval, points: CGSize, haze: Float,
               into target: MTLTexture, commandBuffer: MTLCommandBuffer) {
         let scale = min(look.renderScale, sqrt(3_600_000 / max(1, points.width * points.height)))
         let width = max(16, Int((points.width * scale).rounded()))
@@ -101,7 +101,7 @@ final class FilmRenderer {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         params.seconds = reduceMotion ? 0 : Float(time - (firstFrame ?? time))
         // Fade the smoke as the camera passes the table and approaches the gear.
-        params.smoke = min(1, max(0, (pointOfView.simdWorldPosition.z + 0.7) / 2.3))
+        params.smoke = haze * min(1, max(0, (pointOfView.simdWorldPosition.z + 0.7) / 2.3))
         let pointsPerPixel = Float(points.width) / Float(target.width)
         params.grain = look.grain
         params.grainSize = look.grainSize / max(pointsPerPixel, 0.01)
@@ -386,7 +386,7 @@ final class FilmRoomView: NSView {
         guard !coveredByVideo || needsFrame, let film, let metalLayer, bounds.width > 0,
               let drawable = metalLayer.nextDrawable(),
               let commands = film.queue.makeCommandBuffer() else { return }
-        film.draw(scene: room.scene, pointOfView: room.cameraNode, time: time, points: bounds.size,
+        film.draw(scene: room.scene, pointOfView: room.cameraNode, time: time, points: bounds.size, haze: room.airHaze,
                   into: drawable.texture, commandBuffer: commands)
         needsFrame = false
         commands.present(drawable)
@@ -408,6 +408,10 @@ final class FilmRoomView: NSView {
         film.map { room.isSongBook($0.hitTest(point, points: bounds.size)) } ?? false
     }
 
+    private func beer(at point: CGPoint) -> Bool {
+        film.map { room.isBeer($0.hitTest(point, points: bounds.size)) } ?? false
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
@@ -419,7 +423,7 @@ final class FilmRoomView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if room.spot == .speaker, knob(at: point) != nil {
             NSCursor.openHand.set()
-        } else if spot(at: point) != nil || songBook(at: point) {
+        } else if spot(at: point) != nil || songBook(at: point) || beer(at: point) {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.arrow.set()
@@ -454,6 +458,8 @@ final class FilmRoomView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if songBook(at: point) {
             onSongBook?()
+        } else if beer(at: point) {
+            CheersCenter.shared.cheer()
         } else {
             onTap?(spot(at: point))
         }

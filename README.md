@@ -8,7 +8,7 @@ Choose **繁中** or **EN** in the upper right. The Mac and iPhone remember thei
 
 1. Open **Roomtone.app** on the Mac. If you’re working from source, open **Roomtone.xcodeproj** in Xcode and run the **Roomtone Host** scheme.
 2. Connect your iPhone to Xcode. Choose the **Roomtone Mic** scheme and your iPhone. In **Signing & Capabilities**, choose your Apple developer or Personal Team. Run the scheme to install the app. Xcode may ask you to trust the Mac or enable Developer Mode on the iPhone.
-3. Put the Mac and iPhone on the same Wi‑Fi network. Allow local network access if prompted. On the iPhone, open **Roomtone Mic**, tap **Scan room code**, and scan the QR code on the Mac. During a full-screen video, move the mouse to reveal the code. Leave the pointer over the code to keep it visible while you scan. To pair manually, open **Pair & mix** (配對與混音), click **Copy code** on the amp, paste it on the phone, and tap **Join**.
+3. Put the Mac and iPhone on the same Wi‑Fi network. Allow local network access if prompted. On the iPhone, open **Roomtone Mic**, tap **Scan room code**, and scan the QR code on the Mac. Scan the QR stand on the coffee table or beside the TV, or click the stand to enlarge it. During full-screen video, move the pointer to show the code. Keep the pointer over it to leave it visible while you scan. Press ⌘J to open the larger code anywhere. It stays open until you close it. To pair manually, open **Pair & mix** (配對與混音), click **Copy code** on the amp, paste it on the phone, and tap **Join**.
 4. Start with low speaker and mic levels. Tap **Mic** on the remote, then tap the switch or slide it up and allow microphone access. Tap **Remote** to pick a song while keeping the mic on.
 5. Try the Mac’s built-in speakers first. To send the music and live vocals to a TV over HDMI, select the TV in **System Settings → Sound → Output**.
 
@@ -18,13 +18,27 @@ To fine-tune, open **Roomtone › Settings** (⌘,), the **Voice** menu, or **Fi
 
 **Breath & clicks**, in Settings, adjusts live mic cleanup before the echo and reverb. It starts at 45%. Set it to 0% to turn off cleanup. Quiet breaths between phrases and isolated mouth clicks are reduced gently. Voiced notes and their fades get priority, so some mouth noise can remain during the singing itself.
 
-The iPhone remote has four rockers for music, mic, echo, and reverb. Tap **Sound** for voice presets, effect amount, and cleanup. Changes sync both ways. **Mute mic** silences the Mac’s mic output. To stop sending audio, turn the switch off on the phone.
+The native and browser remotes start on **Songs** (點歌). Search by song, artist, number or YouTube link. Tap **Add to queue** (加入待播) on a result from YouTube or My songs. The result shows its position after the Mac adds it. The remote shows the current and next songs together, with **Skip** (切歌) next to the song it will play.
+
+In **Queue** (待播), choose a song to move it up (插播) or remove it. **Playback** (播放) has seek, start over, key, lyric size and full screen. **Sound** (音效) has music and mic volume, echo, reverb, voice presets, effect amount, cleanup and **Mute voice on Mac**. On the iPhone remote, **Hide keyboard** puts the keyboard away, and the mic button shows whether you’re live or muted on the Mac.
+
+**原唱/伴唱** shows what you hear and whether the karaoke version is ready. If it isn't, the phone and the TV say so, start making it, give the time left, and switch by themselves when it's done. A backing track, a YouTube stream, or a Mac without the vocal remover can't switch, and the phone says why.
+
+The big round **MIC** key turns the mic on and turns the phone into the mic. The mic is drawn upside down so its head sits at the iPhone's own microphone, at the bottom edge: turn the phone over and sing into that end. Slide the switch or tap the mic head to turn it on or off. If the Mac has muted your voice, the mic shows **Tap to unmute**.
+
+On the same Wi‑Fi, scan the **same room QR code** with your phone’s camera for **Web remote** (網頁遙控) or inside **Roomtone Mic** for **Pair iPhone** (掃描配對). The browser controls songs, queue, playback and sound without the app. Only the app can act as a microphone. Right-click the room code to copy a web-only link. If the web remote is unavailable, the code still pairs the app.
+
+## 乾杯
+
+Open **乾杯** on either remote, then choose **Raise glass** (舉杯). In Roomtone Mic, you can also lift the phone to join. Roomtone gives friends a moment to raise theirs, then shows one glass on the TV for each guest who joined. Clicking a drink on the Mac’s coffee table adds the host to the toast. Once the glasses touch, tilt the iPhone to take a virtual sip, or tap **Take a sip** (喝一口) on either remote.
+
+In **客廳**, click the **彩燈** switch on the wall beside the TV to switch between warm room light and stronger KTV colors.
 
 ## Songs on the Mac
 
-Click **Pick a song** (點歌) or press ⌘F to open the song book. Choose **My songs** or **Search YouTube**. Search by song or artist, or paste a YouTube link. **+ Queue** adds a song to the end of the list. **Play now** replaces the song you’re singing. Use **Queue** to check the order, start the first song, skip, or remove an entry.
+Click **Pick a song** (點歌) or press ⌘F to open the song book. Choose **My songs** or **Search YouTube**. Search by song or artist, or paste a YouTube link. **+ Queue** adds a song to the end of the list. **插播** (Next) puts it first in line, so it plays after the current song. **Play now** replaces the song you’re singing. Use **Queue** to check the order, start the first song, skip, move a song to the front, or remove an entry.
 
-Press ⌘1 for the room, ⌘2 for the TV, or ⌘3 for the mixer. Music videos automatically fill the screen during playback at the TV. Move the pointer over Roomtone to zoom out to the TV and show the controls. The video fills the screen again after four seconds of inactivity. Press **Expand video** to return sooner. Esc also reveals the TV for keyboard users. The song book and mixer stay open while you use them.
+Press ⌘1 for the room, ⌘2 for the TV, or ⌘3 for the mixer. Music videos automatically fill the screen when playback starts at the TV. Move the pointer to reveal the transport, **Queue**, **Playback settings**, and **Join room**. Choose **Back to TV** or press Esc to return to the TV, or choose **Back to room** to keep watching from the sofa. The next queued song starts automatically.
 
 ### My songs
 
@@ -42,13 +56,13 @@ Saving uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg. Install them 
 
 ### Key, video, and lyrics
 
-For a saved song, click the progress bar below the TV to jump to a time, or drag to preview the time and release to seek. Press Space to play or pause. The same controls appear in the room. During a full-screen MV, move the mouse to reveal the progress bar below the TV. YouTube streams use the embedded player's own progress bar.
+For a saved song, click the progress bar at the bottom of the TV screen to jump to a time, or drag to preview the time and release to seek. Press Space to play or pause. The same controls appear in the room. During a full-screen MV, move the mouse to show the progress bar and the song machine's keys: **Up next** (with 插播 and Remove), skip, key, vocals, lyrics, and lyric size. They hide again when the mouse rests. YouTube streams use the embedded player's own progress bar.
 
 Use **Key −** and **Key +** under the TV to move the song one semitone at a time, up to six in either direction. The tempo stays the same.
 
-Videos play muted and follow the song, so key changes and vocal removal still apply. Subtitles show as lyrics over the stage. Press **Lyrics** to toggle subtitles. Control-click it to select a language or adjust timing. Roomtone also reads `.vtt`, `.srt`, and `.lrc` files saved next to any song with the same name, such as `Song.mp3` and `Song.lrc` or `Song.zh-TW.vtt`. Saving keeps only the uploader’s subtitles, not YouTube’s automatic captions.
+Videos play muted and follow the song, so key changes and vocal removal still apply. Subtitles show as lyrics over the stage. Press **Lyrics** to toggle subtitles. Control-click it to select a language, adjust timing, or change the lyric size. ⌘+ and ⌘− also make the lyrics bigger or smaller, and ⌘0 puts them back. Roomtone also reads `.vtt`, `.srt`, and `.lrc` files saved next to any song with the same name, such as `Song.mp3` and `Song.lrc` or `Song.zh-TW.vtt`. Saving keeps only the uploader’s subtitles, not YouTube’s automatic captions.
 
-When a song is played, Roomtone also looks up timed lyrics on [LRCLIB](https://lrclib.net), a free lyrics library, and saves them as `Song.lrc`. Each song is looked up once. Lyrics in the song’s own language show first. Online lyrics are often timed to the album version, so once the instrumental is made Roomtone lines them up with the singing in the video by itself. If they are still early or late, use **Show Lyrics Earlier** or **Show Lyrics Later** in the lyrics menu. Roomtone remembers the timing for each song.
+When a song is played, Roomtone also looks up timed lyrics on [LRCLIB](https://lrclib.net), a free lyrics library, and saves them as `Song.lrc`. Each song is looked up once. Lyrics in the song’s own language show first. Online lyrics are often timed to the album version, so once the instrumental is made Roomtone lines them up with the singing in the video by itself. If they are still early or late, drag them into line: on the TV or over the full-screen video, drag the lyrics up or down (or swipe with two fingers). They open into a short list with ▶ ◀ marks; move the line being sung between the marks and let go. The TV says how much earlier or later they now show, and **Undo** (復原) puts them back. On the iPhone, hold **Lyrics** (歌詞), or open **⋯ › Line up lyrics** (歌詞對時): the lyrics scroll along with the song on the green screen, and dragging them works the same way, with **Sooner** and **Later** keys for 0.2-second steps. **Show Lyrics Earlier** and **Show Lyrics Later** in the lyrics menu still work too. Roomtone remembers the timing for each song.
 
 ### Remove the singer
 

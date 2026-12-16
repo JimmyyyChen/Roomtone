@@ -160,12 +160,28 @@ struct KaraokeTrack: Equatable, Identifiable {
 struct KaraokeQueue: Equatable {
     struct Entry: Identifiable, Equatable, Codable {
         let id: UUID
-        let video: YouTubeVideo
-        var track: KaraokeTrack { KaraokeTrack(video: video) }
+        let video: YouTubeVideo?
+        let savedID: String?
 
         init(track: KaraokeTrack) {
             id = UUID()
             video = track.video
+            savedID = nil
+        }
+
+        init(savedID: String) {
+            id = UUID()
+            video = nil
+            self.savedID = savedID
+        }
+
+        var track: KaraokeTrack? { video.map(KaraokeTrack.init(video:)) }
+
+        func title(in library: [LibrarySong]) -> String {
+            if let song = library.first(where: { $0.id == savedID || (video != nil && $0.video == video) }) {
+                return song.title
+            }
+            return track?.name ?? tr("Mac 上的歌曲", "Song on the Mac")
         }
     }
 
@@ -181,8 +197,26 @@ struct KaraokeQueue: Equatable {
         upcoming.append(Entry(track: track))
     }
 
+    mutating func addSaved(_ id: String, next: Bool) {
+        let entry = Entry(savedID: id)
+        if next { upcoming.insert(entry, at: 0) } else { upcoming.append(entry) }
+    }
+
     mutating func remove(_ id: Entry.ID) {
         upcoming.removeAll { $0.id == id }
+    }
+
+    /// 插播: puts a new song first in line, so it plays next.
+    mutating func addNext(_ track: KaraokeTrack) {
+        upcoming.insert(Entry(track: track), at: 0)
+    }
+
+    /// 插播 for a song already waiting: moves it to the front of the line.
+    @discardableResult
+    mutating func moveToFront(_ id: Entry.ID) -> Bool {
+        guard let index = upcoming.firstIndex(where: { $0.id == id }), index > 0 else { return false }
+        upcoming.insert(upcoming.remove(at: index), at: 0)
+        return true
     }
 
     /// Puts a different video in a waiting song's place, such as a backing track found for it.
@@ -197,6 +231,14 @@ struct KaraokeQueue: Equatable {
         current = Entry(track: track)
     }
 
+    mutating func loadSaved(_ id: String) {
+        current = Entry(savedID: id)
+    }
+
+    mutating func removeUnavailableFiles(_ available: Set<String>) {
+        upcoming.removeAll { $0.savedID.map { !available.contains($0) } ?? false }
+    }
+
     @discardableResult
     mutating func advance() -> Bool {
         guard !upcoming.isEmpty else { return false }
@@ -208,11 +250,230 @@ struct KaraokeQueue: Equatable {
 enum SongCommand: Codable {
     /// 點播: adds a YouTube video to the songs in line.
     case add(YouTubeVideo)
+    case addSaved(String)
     case next(KaraokeQueue.Entry.ID)
-    /// 插播: sings a YouTube video now.
+    /// Sings a YouTube video now, in place of the current song.
     case play(YouTubeVideo)
-    /// 插播: sings a song saved on the Mac now, by its `LibrarySong` id.
+    /// Sings a song saved on the Mac now, by its `LibrarySong` id.
     case playSaved(String)
+    /// 插播: puts a YouTube video first in line, so it plays next.
+    case addNext(YouTubeVideo)
+    case addSavedNext(String)
+    /// 插播 for a waiting song: moves it to the front of the line.
+    case moveToFront(KaraokeQueue.Entry.ID)
+    /// Takes a waiting song out of the line.
+    case remove(KaraokeQueue.Entry.ID)
+    /// A key on the remote that works the song on stage.
+    case control(PlayerControl)
+    /// Lines the lyrics up with the singing: they show this many seconds later than written (negative: earlier).
+    case lyricsTiming(Double)
+}
+
+/// One line of a song's lyrics and when it's sung, in the lyrics' own time.
+struct LyricsLine: Codable, Equatable {
+    let start: Double
+    let text: String
+}
+
+/// The lyrics of the song on stage, sent to the phone once so it can drag them into line with the singing.
+struct LyricsSheet: Equatable {
+    let id: String
+    let lines: [LyricsLine]
+}
+
+/// One datagram's worth of the lyrics on stage.
+struct LyricsPage: Codable {
+    let id: String
+    let offset: Int
+    let total: Int
+    let lines: [LyricsLine]
+
+    /// Pages that each fit in one datagram, with long lines cut short.
+    static func pages(for sheet: LyricsSheet, limit: Int = 820) -> [Self] {
+        let lines = sheet.lines.map { LyricsLine(start: ($0.start * 100).rounded() / 100, text: String($0.text.prefix(60))) }
+        let encoder = JSONEncoder()
+        var pages: [Self] = []
+        var start = 0
+        while start < lines.count {
+            var end = start + 1
+            while end < lines.count,
+                  let data = try? encoder.encode(Self(id: sheet.id, offset: start, total: lines.count,
+                                                      lines: Array(lines[start...end]))),
+                  data.count <= limit {
+                end += 1
+            }
+            pages.append(Self(id: sheet.id, offset: start, total: lines.count, lines: Array(lines[start..<end])))
+            start = end
+        }
+        return pages
+    }
+}
+
+struct LyricsReceiver {
+    private var id: String?
+    private var lines: [Int: [LyricsLine]] = [:]
+
+    /// The whole sheet, once every page of it has come in.
+    mutating func receive(_ page: LyricsPage) -> LyricsSheet? {
+        guard page.total > 0, page.offset >= 0, page.offset + page.lines.count <= page.total else { return nil }
+        if id != page.id {
+            id = page.id
+            lines.removeAll()
+        }
+        lines[page.offset] = page.lines
+        let all = lines.keys.sorted().flatMap { lines[$0] ?? [] }
+        return all.count == page.total ? LyricsSheet(id: page.id, lines: all) : nil
+    }
+}
+
+/// Lyrics counted in lines, so they can be dragged a line at a time: 2.5 is halfway from the third line
+/// to the fourth. Before the first line and after the last, a line counts as four seconds.
+enum LyricsLines {
+    static func position(of time: Double, in starts: [Double]) -> Double {
+        guard let first = starts.first, let last = starts.last else { return 0 }
+        if time < first { return (time - first) / 4 }
+        guard let index = starts.lastIndex(where: { $0 <= time }), index < starts.count - 1 else {
+            return Double(starts.count - 1) + (time - last) / 4
+        }
+        let span = max(0.1, starts[index + 1] - starts[index])
+        return Double(index) + (time - starts[index]) / span
+    }
+
+    static func time(at position: Double, in starts: [Double]) -> Double {
+        guard let first = starts.first, let last = starts.last else { return 0 }
+        if position < 0 { return first + position * 4 }
+        let index = Int(position.rounded(.down))
+        if index >= starts.count - 1 { return last + (position - Double(starts.count - 1)) * 4 }
+        return starts[index] + (position - Double(index)) * (starts[index + 1] - starts[index])
+    }
+
+    /// Let go close to a line, and that line starts right now.
+    static func snapped(_ position: Double) -> Double {
+        let nearest = position.rounded()
+        return abs(position - nearest) < 0.15 ? nearest : position
+    }
+
+    /// The shift that puts lyrics position `position` at song time `songTime`, to a tenth of a second.
+    static func offset(placing position: Double, at songTime: Double, starts: [Double]) -> Double {
+        ((songTime - time(at: snapped(position), in: starts)) * 10).rounded() / 10
+    }
+
+    /// How a shift reads: 提早 1.2 秒, 延後 0.5 秒, or 原本的時間.
+    static func label(_ offset: Double) -> String {
+        if abs(offset) < 0.05 { return tr("原本的時間", "As written") }
+        let amount = String(format: "%.1f", abs(offset))
+        return offset < 0 ? tr("提早 \(amount) 秒", "\(amount) s earlier") : tr("延後 \(amount) 秒", "\(amount) s later")
+    }
+}
+
+/// What the phone can do to the song on stage, so nobody has to walk to the Mac.
+enum PlayerControl: String, Codable, CaseIterable {
+    case playPause, replay, back10, forward10
+    case keyDown, keyUp, keyReset
+    case vocals
+    case lyrics, lyricsBigger, lyricsSmaller
+    /// Makes the video fill the Mac's window, or brings back the TV.
+    case bigVideo
+}
+
+/// The 原唱/伴唱 key's state for the song on stage.
+enum VocalsState: String, Codable {
+    /// With the singer; the karaoke version is ready and switches at once.
+    case vocals
+    /// The karaoke version is playing.
+    case karaoke
+    /// Karaoke was picked but isn't made yet: the singer stays on until it's ready, then it switches by itself.
+    case making
+    /// With the singer; the karaoke version hasn't been made. Picking karaoke starts making it.
+    case notMade
+    /// The song is already a backing track, so there's no singer to take out.
+    case backing
+    /// A YouTube stream: the singer can't be taken out until the song is saved.
+    case youtube
+    /// The vocal remover isn't set up on this Mac.
+    case unavailable
+    /// Making the karaoke version failed; picking karaoke tries again.
+    case failed
+    /// Nothing is playing.
+    case none
+}
+
+extension PlayerState {
+    /// The 原唱/伴唱 key's small caption: is karaoke ready, on, or why not.
+    var vocalsCaption: String {
+        switch vocals {
+        case .vocals: tr("伴唱已備好", "KARAOKE READY")
+        case .karaoke: tr("● 伴唱中", "● KARAOKE")
+        case .making: tr("製作中", "MAKING") + (karaokePercent.map { " \($0)%" } ?? "…")
+        case .notMade: tr("伴唱未製作", "NOT MADE YET")
+        case .backing: tr("已是伴奏", "BACKING TRACK")
+        case .youtube: tr("直播無伴唱", "STREAM ONLY")
+        case .unavailable: tr("無法去人聲", "NO REMOVER")
+        case .failed: tr("製作失敗", "FAILED")
+        case .none: tr("原唱/伴唱", "VOCALS")
+        }
+    }
+
+    /// True when the singer is what's heard now (also while karaoke is being made).
+    var singerOn: Bool { vocals != .karaoke && vocals != .backing }
+
+    private var minutesLeft: String {
+        karaokeMinutes.map { tr("約 \($0) 分鐘", "about \($0) min") } ?? tr("馬上", "soon")
+    }
+
+    /// What pressing 原唱/伴唱 does, said right away: a title, and a short reason when it can't switch yet.
+    var vocalsPress: (title: String, detail: String?) {
+        switch vocals {
+        case .vocals: (tr("伴唱 ♪", "KARAOKE ♪"), tr("已去掉原唱人聲", "The singer is off"))
+        case .karaoke: (tr("原唱 🎤", "VOCALS 🎤"), tr("已開啟原唱人聲", "The singer is back on"))
+        case .notMade, .failed:
+            (tr("伴唱還沒好，先唱原唱", "Karaoke isn't ready yet"),
+             tr("開始製作伴唱，\(minutesLeft)，好了會自動切換", "Making it now, \(minutesLeft). It switches by itself."))
+        case .making:
+            (tr("伴唱製作中", "Making karaoke") + (karaokePercent.map { " \($0)%" } ?? ""),
+             tr("\(minutesLeft)，好了會自動切換", "\(minutesLeft.prefix(1).uppercased() + minutesLeft.dropFirst()). It switches by itself."))
+        case .backing: (tr("這首已經是伴奏", "Already a backing track"), tr("沒有人聲可以去掉", "There's no singer to take out"))
+        case .youtube: (tr("YouTube 直播不能切伴唱", "No karaoke on a stream"), tr("要下載好的歌才能去人聲", "Only downloaded songs can lose the singer"))
+        case .unavailable: (tr("這台 Mac 不能做伴唱", "This Mac can't make karaoke"), tr("需要先安裝去人聲工具", "The vocal remover isn't installed"))
+        case .none: (tr("現在沒有在播歌", "Nothing is playing"), nil)
+        }
+    }
+}
+
+/// The song on stage, as the phone's remote shows it. The Mac sends it about once a second.
+struct PlayerState: Codable, Equatable {
+    var title: String?
+    /// A saved song, so play/pause, seek, key and vocals work. YouTube streams only show their title.
+    var saved = false
+    var playing = false
+    /// Whole seconds, so the state changes once a second at most.
+    var position = 0
+    var duration = 0
+    var semitones = 0
+    var karaoke = false
+    /// The instrumental is still being made, so the song plays with the singer for now.
+    var karaokePending = false
+    var lyricsAvailable = false
+    var lyricsShown = false
+    /// 1 = normal size.
+    var lyricsSize = 1.0
+    var bigVideo = false
+    /// What the 原唱/伴唱 key can do right now, and how far the karaoke version is.
+    var vocals = VocalsState.none
+    /// While the karaoke version is being made: how far along, and about how many minutes are left.
+    var karaokePercent: Int?
+    var karaokeMinutes: Int?
+    /// Why the karaoke version failed, in the Mac's words.
+    var vocalsNote: String?
+    /// Which lyrics are showing (the phone gets their lines once), how much they're shifted, and the
+    /// song's time to a tenth of a second, so the phone can scroll them along with the singing.
+    var lyricsID: String?
+    var lyricsOffset = 0.0
+    var exactPosition = 0.0
+
+    static func time(_ seconds: Int) -> String {
+        String(format: "%d:%02d", max(0, seconds) / 60, max(0, seconds) % 60)
+    }
 }
 
 /// A song saved on the Mac (我的歌曲), as the phone's song book shows it.

@@ -10,6 +10,8 @@ final class LocalTrackDeck: ObservableObject {
     @Published private(set) var duration = 0.0
     @Published private(set) var position = 0.0
     @Published private(set) var isPlaying = false
+    /// Goes up each time a song plays all the way to its end (not when it's stopped or skipped).
+    @Published private(set) var playedToEnd = 0
     @Published private(set) var semitones = 0
     @Published private(set) var error: String?
     @Published var volume = MixerControl.music.defaultLevel { didSet { player.volume = Float(volume) } }
@@ -301,6 +303,7 @@ final class LocalTrackDeck: ObservableObject {
                 guard let self, self.generation == currentGeneration else { return }
                 self.stopSchedule()
                 self.position = self.duration
+                self.playedToEnd &+= 1
             }
         }
     }
@@ -332,17 +335,26 @@ final class LocalTrackDeck: ObservableObject {
 /// Commit one seek on release. A cancelled gesture automatically drops the preview.
 struct TrackTransport: View {
     @ObservedObject var deck: LocalTrackDeck
+    var prominent = false
     @GestureState private var preview: Double?
     @State private var hovering = false
 
     private var elapsed: Double { preview ?? deck.position }
 
+    static let height: CGFloat = 42
+
     var body: some View {
         HStack(spacing: 12) {
             Button { deck.toggle() } label: {
-                Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
-                    .frame(width: 28, height: 32)
+                HStack(spacing: 5) {
+                    Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
+                    if prominent { Text(deck.isPlaying ? tr("暫停", "Pause") : tr("播放", "Play")) }
+                }
+                    .font(KTVType.key(14))
+                    .frame(minWidth: prominent ? 82 : 28, minHeight: 32)
                     .contentShape(Rectangle())
+                    .foregroundStyle(prominent ? Color.black : Palette.ink)
+                    .background(prominent ? KTV.yellow : .clear, in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.space, modifiers: [])
@@ -354,8 +366,8 @@ struct TrackTransport: View {
         .foregroundStyle(Palette.ink)
         .padding(.leading, 8)
         .padding(.trailing, 16)
-        .frame(height: 42)
-        .background(Color(red: 0.025, green: 0.065, blue: 0.065).opacity(0.95), in: RoundedRectangle(cornerRadius: 8))
+        .frame(height: Self.height)
+        .background(Color(red: 0.025, green: 0.065, blue: 0.065).opacity(0.82), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.48)).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.55), radius: 4, y: 2)
     }

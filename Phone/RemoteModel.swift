@@ -56,14 +56,13 @@ final class SongHistory: ObservableObject {
     /// Notes the songs in the room's queue. The song that just started goes to the top of Recent.
     func note(_ queue: KaraokeQueue?) {
         guard let queue else { return }
-        if let current = queue.current {
-            let track = current.track
-            note(current.video, title: track.name, channel: track.artist, bump: current.id != lastCurrent)
+        if let current = queue.current, let track = current.track {
+            note(track.video, title: track.name, channel: track.artist, bump: current.id != lastCurrent)
             if !track.name.hasPrefix("YouTube · ") { lastCurrent = current.id }
         }
         for entry in queue.upcoming {
-            let track = entry.track
-            note(entry.video, title: track.name, channel: track.artist, bump: false)
+            guard let track = entry.track else { continue }
+            note(track.video, title: track.name, channel: track.artist, bump: false)
         }
     }
 
@@ -136,7 +135,8 @@ final class SongHistory: ObservableObject {
 @MainActor
 final class RemoteModel: ObservableObject {
     enum Mode: Equatable {
-        case search, songs, upNext, sound
+        /// 點歌: search and the song book on one page.
+        case search, upNext, sound, player
     }
 
     /// A short message over the bottom of the screen, like an old remote's display.
@@ -152,8 +152,11 @@ final class RemoteModel: ObservableObject {
             page = nil
             choosing = nil
             confirmLeave = false
+            lyricsTiming = false
         }
     }
+    /// 歌詞對時 is open: the lyrics on the green screen, to drag into line with the singing.
+    @Published var lyricsTiming = false
     /// A song picked from a list, waiting for 點播 (add to the line) or 插播 (sing now).
     @Published var choosing: Choice? {
         didSet {
@@ -175,6 +178,9 @@ final class RemoteModel: ObservableObject {
         let video: YouTubeVideo?
         /// Set for songs saved on the Mac, which it plays from its own copy.
         let savedID: String?
+        /// Set for a song already waiting in line, with its place (0 = next).
+        var entry: KaraokeQueue.Entry.ID? = nil
+        var place = 0
     }
     @Published var selection = 0
     /// The singer open in the song book, or `RemoteModel.recentPage`.
@@ -220,11 +226,11 @@ final class RemoteModel: ObservableObject {
         }
     }
 
-    func show(_ flash: Flash) {
+    func show(_ flash: Flash, seconds: Double = 1.8) {
         self.flash = flash
         hide?.cancel()
         hide = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.8))
+            try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled { self?.flash = nil }
         }
     }
@@ -238,4 +244,7 @@ enum KeyFeel {
 
     static func key() { tap.impactOccurred(intensity: 0.75) }
     static func switchClick() { thunk.impactOccurred(intensity: 0.9) }
+    private static let select = UISelectionFeedbackGenerator()
+    /// A light tick, like a wheel passing a notch.
+    static func tick() { select.selectionChanged() }
 }
