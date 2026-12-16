@@ -447,12 +447,13 @@ final class PhotoRoomCanvas: NSView {
     /// Moves the camera to the current spot: a push into the photo, and a dissolve to the knobs.
     private func pose(animated: Bool) {
         guard bounds.width > 0 else { return }
+        let animated = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         poseID += 1
         let id = poseID
         moving = animated
         if animated { onScreenRect?(nil) }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 1.6 : 0)
+        CATransaction.setAnimationDuration(animated ? 0.62 : 0)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
         CATransaction.setDisableActions(!animated)
         CATransaction.setCompletionBlock { [weak self] in

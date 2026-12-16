@@ -161,6 +161,7 @@ struct RoomBokeh: View {
 
 /// Moving film grain and dark corners over everything, like the Mac's room.
 struct FilmGrain: View {
+    @Environment(\.accessibilityReduceMotion) private var still
     private static let grain: UIImage = {
         let size = 160
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
@@ -181,7 +182,7 @@ struct FilmGrain: View {
 
     var body: some View {
         ZStack {
-            TimelineView(.animation(minimumInterval: 1 / 12)) { timeline in
+            TimelineView(.animation(minimumInterval: 1 / 12, paused: still)) { timeline in
                 let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 12)
                 let dx = CGFloat((tick &* 37) % 80), dy = CGFloat((tick &* 53) % 80)
                 Image(uiImage: Self.grain)
@@ -189,7 +190,7 @@ struct FilmGrain: View {
                     .padding(-80)
                     .offset(x: -dx, y: -dy)
                     .blendMode(.overlay)
-                    .opacity(0.22)
+                    .opacity(0.14)
             }
             RadialGradient(colors: [.clear, .clear, .black.opacity(0.38)], center: .center, startRadius: 0, endRadius: 620)
                 .blendMode(.multiply)

@@ -6,14 +6,14 @@ enum MixerControl: UInt8, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .mic: "Mic level"
-        case .music: "Music level"
-        case .noiseReduction: "Breath & clicks"
-        case .echo: "Echo"
-        case .reverb: "Reverb"
-        case .muteOutput: "Mute Mac mic output"
-        case .effect: "Effect amount"
-        case .sound: "Voice sound"
+        case .mic: tr("麥克風音量", "Mic level")
+        case .music: tr("音樂音量", "Music level")
+        case .noiseReduction: tr("呼吸與口水音", "Breath & clicks")
+        case .echo: tr("迴音", "Echo")
+        case .reverb: tr("殘響", "Reverb")
+        case .muteOutput: tr("將 Mac 麥克風輸出靜音", "Mute Mac mic output")
+        case .effect: tr("效果強度", "Effect amount")
+        case .sound: tr("人聲音效", "Voice sound")
         }
     }
 
@@ -54,21 +54,21 @@ enum VoicePreset: UInt8, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .ktv: "KTV room"
-        case .studio: "Studio"
-        case .concert: "Concert"
-        case .shower: "Shower"
-        case .church: "Church"
+        case .ktv: tr("KTV 包廂", "KTV room")
+        case .studio: tr("錄音室", "Studio")
+        case .concert: tr("演唱會", "Concert")
+        case .shower: tr("浴室", "Shower")
+        case .church: tr("教堂", "Church")
         }
     }
 
     var summary: String {
         switch self {
-        case .ktv: "Warm hall with a rhythmic echo, like a karaoke room."
-        case .studio: "Close, clear voice with a short plate and a light slap."
-        case .concert: "Big hall, longer echo, and a wider voice."
-        case .shower: "Small bright room with quick reflections."
-        case .church: "Long, spacious cathedral tail."
+        case .ktv: tr("溫暖的包廂音場，帶有節奏感的迴音。", "Warm hall with a rhythmic echo, like a karaoke room.")
+        case .studio: tr("清晰貼近的人聲，搭配短促的迴音。", "Close, clear voice with a short plate and a light slap.")
+        case .concert: tr("寬廣的舞台音場，迴音較長。", "Big hall, longer echo, and a wider voice.")
+        case .shower: tr("明亮的小空間，反射快速。", "Small bright room with quick reflections.")
+        case .church: tr("空曠的教堂，殘響綿長。", "Long, spacious cathedral tail.")
         }
     }
 

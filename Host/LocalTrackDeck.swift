@@ -60,7 +60,7 @@ final class LocalTrackDeck: ObservableObject {
             guard (1...2).contains(format.channelCount), format.sampleRate > 0,
                   newFile.length > 0, newFile.length <= AVAudioFramePosition(AVAudioFrameCount.max) else {
                 if hasAccess { url.stopAccessingSecurityScopedResource() }
-                error = "Choose a nonempty mono or stereo audio track."
+                error = tr("請選擇有聲音的單聲道或立體聲檔案。", "Choose a nonempty mono or stereo audio track.")
                 return false
             }
 
@@ -83,7 +83,7 @@ final class LocalTrackDeck: ObservableObject {
             return true
         } catch {
             if hasAccess { url.stopAccessingSecurityScopedResource() }
-            self.error = "Couldn’t open that audio file. Try a WAV, MP3, M4A, or AAC backing track."
+            self.error = tr("無法開啟此檔案。請試試 WAV、MP3、M4A 或 AAC 音檔。", "Couldn’t open that audio file. Try a WAV, MP3, M4A, or AAC backing track.")
             return false
         }
     }
@@ -124,7 +124,7 @@ final class LocalTrackDeck: ObservableObject {
             if !best { return }
         }
         guard VocalRemover.isInstalled else {
-            versionError = "The singer stays in until the vocal remover is set up. Run Tools/setup_vocal_remover.sh."
+            versionError = tr("請先執行 Tools/setup_vocal_remover.sh 設定伴唱功能。", "The singer stays in until the vocal remover is set up. Run Tools/setup_vocal_remover.sh.")
             return
         }
         let next: VocalVersion = best ? .roformer : .demucs
@@ -156,7 +156,7 @@ final class LocalTrackDeck: ObservableObject {
         guard let wanted = wantedVersion, let sourceURL else { return }
         if let failure = remover.failure(wanted, for: sourceURL) {
             wantedVersion = nil
-            versionError = "Couldn’t remove the singer, so it stays on. " + failure
+            versionError = tr("無法去除人聲，繼續播放原唱。", "Couldn’t remove the singer, so it stays on. ") + failure
         } else if remover.revision != seenRevision {
             seenRevision = remover.revision
             if remover.isReady(wanted, for: sourceURL) {
@@ -180,7 +180,7 @@ final class LocalTrackDeck: ObservableObject {
         guard let sourceURL, next != version else { return }
         let url = next == .original ? sourceURL : VocalRemover.instrumentalURL(for: sourceURL, version: next)
         guard let url, let newFile = try? AVAudioFile(forReading: url) else {
-            versionError = "The \(next.label) version is missing. Choose it again to remake it."
+            versionError = tr("找不到 \(next.label) 版本，請重新選擇以製作。", "The \(next.label) version is missing. Choose it again to remake it.")
             return
         }
         let wasPlaying = isPlaying
@@ -284,7 +284,7 @@ final class LocalTrackDeck: ObservableObject {
             error = nil
         } catch {
             stopSchedule()
-            self.error = "The track could not start. Check the Mac’s sound output."
+            self.error = tr("無法播放歌曲。請檢查 Mac 的音訊輸出。", "The track could not start. Check the Mac’s sound output.")
         }
     }
 
@@ -328,49 +328,75 @@ final class LocalTrackDeck: ObservableObject {
 
 // MARK: - Views
 
-/// Play, the time slider, and restart. The slider moves the song when you let go,
-/// so the playing song doesn't pull it back while you drag.
+/// The display previews the drag while the audio, video and lyrics continue together.
+/// Commit one seek on release. A cancelled gesture automatically drops the preview.
 struct TrackTransport: View {
     @ObservedObject var deck: LocalTrackDeck
-    @State private var dragging: Double?
+    @GestureState private var preview: Double?
+    @State private var hovering = false
+
+    private var elapsed: Double { preview ?? deck.position }
 
     var body: some View {
-        HStack(spacing: 14) {
-            Button {
-                deck.toggle()
-            } label: {
+        HStack(spacing: 12) {
+            Button { deck.toggle() } label: {
                 Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
-                    .frame(width: 17)
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(RoomButton(filled: true))
-            .disabled(deck.duration <= 0)
-            .accessibilityLabel(deck.isPlaying ? "Pause" : "Play")
+            .buttonStyle(.plain)
             .keyboardShortcut(.space, modifiers: [])
-
-            Text(deck.timeLabel(dragging ?? deck.position))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-            Slider(value: Binding(get: { dragging ?? deck.position }, set: { dragging = $0 }),
-                   in: 0...max(deck.duration, 1)) { editing in
-                if !editing, let target = dragging {
-                    deck.seek(to: target)
-                    dragging = nil
-                }
-            }
-            .accessibilityLabel("Song position")
-            .tint(Palette.accent)
-            .disabled(deck.duration <= 0)
-            Text(deck.timeLabel(deck.duration))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(Palette.muted)
-            Button {
-                deck.seek(to: 0)
-            } label: {
-                Image(systemName: "backward.end.fill")
-            }
-            .buttonStyle(RoomButton())
-            .disabled(deck.duration <= 0)
-            .accessibilityLabel("Back to the start")
+            .accessibilityLabel(deck.isPlaying ? tr("暫停", "Pause") : tr("播放", "Play"))
+            VFDText(text: deck.timeLabel(elapsed), size: 14, color: preview == nil ? KTV.vfd : KTV.yellow)
+            timeline
+            VFDText(text: deck.timeLabel(deck.duration), size: 14, color: Palette.ink)
         }
+        .foregroundStyle(Palette.ink)
+        .padding(.leading, 8)
+        .padding(.trailing, 16)
+        .frame(height: 42)
+        .background(Color(red: 0.025, green: 0.065, blue: 0.065).opacity(0.95), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.48)).allowsHitTesting(false))
+        .shadow(color: .black.opacity(0.55), radius: 4, y: 2)
+    }
+
+    private var timeline: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let fraction = min(1, max(0, elapsed / max(0.001, deck.duration)))
+            let active = hovering || preview != nil
+            ZStack(alignment: .leading) {
+                Capsule().fill(KTV.vfd.opacity(0.23)).frame(height: 6)
+                Capsule().fill(KTV.vfd).frame(width: width * fraction, height: 6)
+                Circle().fill(KTV.yellow)
+                    .frame(width: 14, height: 14)
+                    .scaleEffect(active ? 1.18 : 0.9)
+                    .shadow(color: KTV.orange.opacity(0.6), radius: 3)
+                    .offset(x: width * fraction - 7)
+            }
+            .frame(width: width, height: proxy.size.height, alignment: .leading)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($preview) { drag, preview, _ in
+                    preview = Self.target(at: drag.location.x, width: width, duration: deck.duration)
+                }
+                .onEnded { drag in
+                    deck.seek(to: Self.target(at: drag.location.x, width: width, duration: deck.duration))
+                })
+        }
+        .frame(height: 32)
+        .help(tr("點按或拖曳調整播放進度", "Click or drag to seek"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tr("播放進度", "Song position"))
+        .accessibilityValue(deck.timeLabel(elapsed) + " / " + deck.timeLabel(deck.duration))
+        .accessibilityAdjustableAction { direction in
+            deck.seek(to: deck.position + (direction == .increment ? 5 : -5))
+        }
+    }
+
+    static func target(at x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        min(1, max(0, x / max(1, width))) * duration
     }
 }
 

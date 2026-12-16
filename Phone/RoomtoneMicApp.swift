@@ -28,6 +28,7 @@ private struct PhoneRoot: View {
     @StateObject private var model = RemoteModel()
     @StateObject private var history = SongHistory()
     @State private var mic = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -39,7 +40,7 @@ private struct PhoneRoot: View {
         .overlay { FilmGrain() }
         .background(Color.black.ignoresSafeArea())
         .onAppear {
-            Tilt.shared.start()
+            if !reduceMotion { Tilt.shared.start() }
             #if ROOMTONE_DEMO
             if UserDefaults.standard.bool(forKey: "RoomtoneDemo") {
                 client.showDemo()
@@ -48,7 +49,13 @@ private struct PhoneRoot: View {
             #endif
         }
         .onChange(of: phase) { _, now in
-            if now == .active { Tilt.shared.start() } else { Tilt.shared.stop() }
+            if now == .active && !reduceMotion { Tilt.shared.start() } else { Tilt.shared.stop() }
+        }
+        .onChange(of: reduceMotion) { _, reduced in
+            if reduced { Tilt.shared.stop() } else if phase == .active { Tilt.shared.start() }
+        }
+        .onChange(of: client.state) { _, state in
+            if state != .ready && state != .live { mic = false }
         }
         // Songs seen in the room go in the phonebook, once their names are known.
         .onChange(of: queueNames, initial: true) { _, _ in history.note(client.songs) }
@@ -60,7 +67,7 @@ private struct PhoneRoot: View {
     }
 
     private func flip() {
-        withAnimation(.easeInOut(duration: 0.6)) { mic.toggle() }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) { mic.toggle() }
     }
 }
 
@@ -134,13 +141,13 @@ struct CameraScanner: UIViewControllerRepresentable {
                 let authorized = await AVCaptureDevice.requestAccess(for: .video)
                 guard let self, !self.cancelled, let controller else { return }
                 guard authorized else {
-                    self.didFail("Allow camera access in Settings or paste the Mac’s pairing code.")
+                    self.didFail(tr("請在「設定」中允許取用相機，或貼上 Mac 的配對碼。", "Allow camera access in Settings or paste the Mac’s pairing code."))
                     return
                 }
                 do {
                     try controller.startScanning()
                 } catch {
-                    self.didFail("The camera is unavailable. Paste the Mac’s pairing code.")
+                    self.didFail(tr("無法使用相機，請貼上 Mac 的配對碼。", "The camera is unavailable. Paste the Mac’s pairing code."))
                 }
             }
         }

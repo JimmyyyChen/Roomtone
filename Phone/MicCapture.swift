@@ -54,6 +54,6 @@ final class MicCapture {
 
     enum CaptureError: LocalizedError {
         case inputUnavailable
-        var errorDescription: String? { "The iPhone microphone is unavailable." }
+        var errorDescription: String? { tr("無法使用 iPhone 的麥克風。", "The iPhone microphone is unavailable.") }
     }
 }

@@ -1,6 +1,4 @@
 import AppKit
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -32,21 +30,31 @@ private struct VoiceCommands: Commands {
     @ObservedObject var room: RoomHost
 
     var body: some Commands {
-        CommandMenu("Voice") {
-            Picker("Voice Sound", selection: Binding(get: { room.voicePreset }, set: { room.setVoicePreset($0) })) {
+        CommandMenu(tr("人聲", "Voice")) {
+            Picker(tr("人聲音效", "Voice Sound"), selection: Binding(get: { room.voicePreset }, set: { room.setVoicePreset($0) })) {
                 ForEach(VoicePreset.allCases) { sound in
                     Text(sound.title).tag(sound)
                 }
             }
             .pickerStyle(.inline)
-            Button("Reset Echo and Reverb") { room.setVoicePreset(room.voicePreset) }
+            Button(tr("重設迴音與殘響", "Reset Echo and Reverb")) { room.setVoicePreset(room.voicePreset) }
                 .disabled(room.mixer[.echo] == room.voicePreset.echo && room.mixer[.reverb] == room.voicePreset.reverb)
             Divider()
-            Toggle("Mute Mic Output", isOn: Binding(get: { room.muted }, set: { room.setLevel(.muteOutput, $0 ? 1 : 0) }))
+            Toggle(tr("麥克風輸出靜音", "Mute Mic Output"), isOn: Binding(get: { room.muted }, set: { room.setLevel(.muteOutput, $0 ? 1 : 0) }))
                 .keyboardShortcut("m", modifiers: [.command, .shift])
             Divider()
-            SettingsLink { Text("Echo, Reverb, and Mic Cleanup…") }
+            SettingsLink { Text(tr("迴音、殘響與降噪…", "Echo, Reverb, and Mic Cleanup…")) }
         }
+    }
+}
+
+/// Keep notices off the amp, song list and expanded video.
+private struct PlaybackNotice<Content: View>: View {
+    @ObservedObject var model = LivingRoomModel.shared
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if model.spot == .tv && !model.bookOpen && !model.videoExpanded { content() }
     }
 }
 
@@ -71,7 +79,6 @@ private struct StageView: View {
         @Published var showResults = false
         @Published var playback: YouTubePlayer.PlaybackState?
         @Published var playerError: String?
-        @Published var roomCodeImage: NSImage?
         @Published var localVideo: URL?
         @Published var opening: URL?
         /// The saved song that starts by itself once it opens.
@@ -109,7 +116,6 @@ private struct StageView: View {
         .foregroundStyle(Palette.ink)
         .onReceive(Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()) { _ in deck.tick() }
         .task {
-            options.roomCodeImage = Self.qrImage(for: room.ticket.code)
             downloader.onSaved = { video, file in songSaved(video, file) }
             // The phone's song book lists My songs and can sing one now (插播).
             room.onPlaySaved = { id in
@@ -136,7 +142,7 @@ private struct StageView: View {
             deck.volume = Double(percent) / 100
         }
         .sheet(item: $options.backingFor) { swap in
-            BackingTrackSheet(search: backingSearch, swap: swap,
+            BackingTrackSheet(search: backingSearch, room: room, swap: swap,
                               use: { useBacking($0, for: swap) },
                               cancel: { options.backingFor = nil })
         }
@@ -149,7 +155,7 @@ private struct StageView: View {
                 }
             }), presenting: options.problem) { problem in
             problemButtons(problem)
-            Button("Not now", role: .cancel) {}
+            Button(tr("稍後再說", "Not now"), role: .cancel) {}
         } message: { problem in
             Text(problem.message)
         }
@@ -176,7 +182,7 @@ private struct StageView: View {
                                opening: options.opening != nil,
                                note: problem ?? nowPlayingNote,
                                noteIsProblem: problem != nil || options.playerError != nil,
-                               pairingCode: options.roomCodeImage,
+                               hasVideo: hasVideo,
                                next: room.songs.upcoming.first.map { next in { room.advanceSong(expected: next.id) } }) {
             playerArea
         } songBook: { size in
@@ -187,7 +193,7 @@ private struct StageView: View {
                                                  add: { room.addSong(KaraokeTrack(video: $0)) },
                                                  addFile: { options.showFilePicker = true }))
         }
-        .overlay(alignment: .top) { vocalNotice.padding(.top, 60) }
+        .overlay(alignment: .top) { PlaybackNotice { vocalNotice }.padding(.top, 60) }
     }
 
     /// The song book's pages: search, then Up next and My songs.
@@ -222,7 +228,7 @@ private struct StageView: View {
     private var vocalNotice: some View {
         if case .saved = options.nowPlaying, options.opening == nil {
             if deck.switchedToInstrumental {
-                notice("checkmark.circle", "The instrumental is ready. The singer is off now.", closable: false)
+                notice("checkmark.circle", tr("已切換為伴唱。", "Switched to instrumental."), closable: false)
             } else if deck.version == .original, deck.wantedVersion != nil, options.noticeClosedFor != deck.sourceURL {
                 notice("person.wave.2", instrumentalWait, closable: true)
             }
@@ -230,11 +236,12 @@ private struct StageView: View {
     }
 
     private var instrumentalWait: String {
-        var text = "The instrumental isn’t ready yet, so the singer is on. It switches by itself"
+        var text = tr("正在製作伴唱，完成後會自動切換", "Playing with vocals until the instrumental is ready")
         if let running = remover.running, running.source == deck.sourceURL, let left = remover.secondsLeft {
-            text += left < 60 ? " in under a minute" : " in about \(VocalVersionPicker.minutes(left))"
+            text += left < 60 ? tr("，還需不到一分鐘", " in under a minute")
+                : tr("，約需 \(Int((left / 60).rounded())) 分鐘", " in about \(VocalVersionPicker.minutes(left))")
         }
-        return text + "."
+        return text + tr("。", ".")
     }
 
     private func notice(_ icon: String, _ text: String, closable: Bool) -> some View {
@@ -244,7 +251,7 @@ private struct StageView: View {
                 .font(.system(size: 13, weight: .medium))
                 .fixedSize(horizontal: false, vertical: true)
             if closable {
-                Button("OK") { options.noticeClosedFor = deck.sourceURL }
+                Button(tr("好", "OK")) { options.noticeClosedFor = deck.sourceURL }
                     .buttonStyle(RoomButton())
             }
         }
@@ -270,6 +277,16 @@ private struct StageView: View {
         // The getting-ready card sits on the TV like a YouTube video does.
         case .preparing(let pending): .youtube(title: pending.title)
         case .saved(let song): .saved(title: song.title, video: options.opening == nil ? options.localVideo : nil)
+        }
+    }
+
+    /// The preparing card uses the same TV surface as YouTube, but should never take over the screen.
+    private var hasVideo: Bool {
+        switch options.nowPlaying {
+        case .youtube: options.playback != .ended && options.playerError == nil
+        case .saved: options.opening == nil && options.localVideo != nil && deck.error == nil
+            && (deck.isPlaying || deck.position < deck.duration)
+        case .nothing, .preparing: false
         }
     }
 
@@ -308,17 +325,17 @@ private struct StageView: View {
     private var nowPlayingNote: String {
         switch options.nowPlaying {
         case .nothing:
-            return "Open 點歌 SONG BOOK to search, or pick from My songs."
+            return tr("打開點歌本搜尋，或從我的歌曲選歌。", "Open the song book to search or pick a saved song.")
         case .youtube(let entry):
             if let error = options.playerError { return error }
             let state = options.playback.map { $0.label + " · " } ?? ""
-            if BackingTracks.isBacking(entry.video, title: entry.track.name) { return state + "Playing a backing track from YouTube." }
-            return state + "Playing from YouTube, with the singer."
+            if BackingTracks.isBacking(entry.video, title: entry.track.name) { return state + tr("正在播放 YouTube 伴奏。", "Playing a backing track from YouTube.") }
+            return state + tr("正在播放 YouTube 原唱。", "Playing from YouTube, with the singer.")
         case .preparing(let pending):
             if let problem = failure(of: pending) { return problem.title }
-            return "Getting ready · " + preparingStep(pending).text
+            return tr("準備中 · ", "Getting ready · ") + preparingStep(pending).text
         case .saved:
-            return options.opening != nil ? "Opening…" : "Saved on this Mac. Change the key or remove the singer below."
+            return options.opening != nil ? tr("開啟中…", "Opening…") : tr("已儲存在 Mac，可調整音調或切換伴唱。", "Saved on this Mac. Use the controls below to change key or vocals.")
         }
     }
 
@@ -330,9 +347,9 @@ private struct StageView: View {
                 Image(systemName: "music.mic")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(Palette.accent)
-                Text("Find a song to sing")
+                Text(tr("選一首歌", "Find a song to sing"))
                     .font(.system(size: 24, design: .serif))
-                Text("Search YouTube above, or play something from My songs on the left.")
+                Text(tr("請在點歌本中搜尋或選一首歌。", "Open the song book to search or play a saved song."))
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.muted)
             }
@@ -378,9 +395,6 @@ private struct StageView: View {
                                        center: .topLeading, startRadius: 0, endRadius: 700)
                     )
                 }
-            }
-            .overlay(alignment: .bottom) {
-                LyricsOverlay(store: lyrics, position: deck.position)
             }
             .overlay {
                 if options.opening != nil {
@@ -465,7 +479,7 @@ private struct StageView: View {
                     Button {
                         submitSearch(track: nil, browserSearch: browserSearch)
                     } label: {
-                        Label("Search", systemImage: "magnifyingglass")
+                        Label(tr("搜尋", "Search"), systemImage: "magnifyingglass")
                     }
                     .buttonStyle(RoomButton(filled: true))
                     .disabled(browserSearch == nil)
@@ -617,14 +631,14 @@ private struct StageView: View {
     /// How the download is going, for the getting-ready card.
     private func preparingStep(_ pending: PendingSong) -> (text: String, progress: Double?) {
         guard let video = pending.entry?.video, let item = downloader.download(for: video) else {
-            return ("Starting the download…", nil)
+            return (tr("即將開始下載…", "Starting the download…"), nil)
         }
         switch item.state {
-        case .waiting: return ("Waiting to download", nil)
-        case .starting: return ("Starting the download…", nil)
-        case .saving: return ("Downloading · \(Int(item.progress * 100))%", item.progress)
-        case .finishing: return ("Finishing the download…", 1)
-        case .failed: return ("Couldn’t download", nil)
+        case .waiting: return (tr("等待下載", "Waiting to download"), nil)
+        case .starting: return (tr("即將開始下載…", "Starting the download…"), nil)
+        case .saving: return (tr("下載中 · \(Int(item.progress * 100))%", "Downloading · \(Int(item.progress * 100))%"), item.progress)
+        case .finishing: return (tr("即將下載完成…", "Finishing the download…"), 1)
+        case .failed: return (tr("無法下載", "Couldn’t download"), nil)
         }
     }
 
@@ -660,7 +674,7 @@ private struct StageView: View {
                 }
                 .tint(Palette.accent)
                 .frame(width: 260)
-                Text("It starts by itself when it’s ready.")
+                Text(tr("準備好後會自動播放。", "It starts by itself when it’s ready."))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.muted)
             }
@@ -673,10 +687,10 @@ private struct StageView: View {
     /// The choices when a song can't be got ready: try again, sing it as it is, sing a backing track, or move on.
     @ViewBuilder
     private func problemButtons(_ problem: StageProblem) -> some View {
-        Button("Try again") { retry(problem) }
-        Button("Play from YouTube") { playAsIs(problem.pending) }
-            .help("Plays the song with its singer still in.")
-        Button("Find 伴奏 version") {
+        Button(tr("重試", "Try again")) { retry(problem) }
+        Button(tr("從 YouTube 播放", "Play from YouTube")) { playAsIs(problem.pending) }
+            .help(tr("播放原唱版本。", "Plays the song with its singer still in."))
+        Button(tr("尋找伴奏版", "Find backing track")) {
             options.problem = nil
             options.dismissedProblem = problem
             // Let the alert close before the sheet opens.
@@ -685,7 +699,7 @@ private struct StageView: View {
             }
         }
         if let next = room.songs.upcoming.first, problem.pending.entry != nil {
-            Button("Skip song") {
+            Button(tr("跳過這首", "Skip song")) {
                 options.problem = nil
                 room.advanceSong(expected: next.id)
             }
@@ -741,7 +755,7 @@ private struct StageView: View {
                         options.opening = nil
                         options.localVideo = nil
                         deck.close()
-                        options.importError = "Couldn’t read the sound in that video."
+                        options.importError = tr("無法讀取影片中的聲音。", "Couldn’t read the sound in that video.")
                     }
                     return
                 }
@@ -811,14 +825,6 @@ private struct StageView: View {
         options.playerError = nil
         options.playback = nil
     }
-
-    private static func qrImage(for code: String) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(code.utf8)
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 5, y: 5)),
-              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
-        return NSImage(cgImage: image, size: output.extent.size)
-    }
 }
 
 /// A song waiting to be ready to sing: one from the queue, or one from My songs that isn't in the queue.
@@ -835,7 +841,7 @@ private struct StageProblem: Equatable {
     let pending: PendingSong
     let message: String
 
-    var title: String { "Couldn’t download “\(pending.title)”" }
+    var title: String { tr("無法下載「\(pending.title)」", "Couldn’t download “\(pending.title)”") }
 }
 
 /// A song that "Find a 伴奏 version" is looking for a backing track for.
@@ -849,6 +855,7 @@ private struct BackingSwap: Identifiable {
 /// Searches YouTube for a backing track of a song whose singer isn't removed yet, and plays the one you pick in its place.
 private struct BackingTrackSheet: View {
     @ObservedObject var search: YouTubeSearch
+    let room: RoomHost
     let swap: BackingSwap
     let use: (YouTubeVideo) -> Void
     let cancel: () -> Void
@@ -858,31 +865,34 @@ private struct BackingTrackSheet: View {
         let pasted = YouTubeVideo(link: query)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Find a 伴奏 version").font(.system(size: 19, weight: .semibold, design: .serif))
-                Text("Pick a backing track to play in place of “\(swap.title)”. It plays as it is, without removing anything.")
+                Text(tr("搜尋伴奏", "Find a backing track")).font(KTVType.heading(19))
+                Text(tr("選一首伴奏來取代「\(swap.title)」。會直接播放，不另行去除人聲。", "Pick a backing track to play in place of “\(swap.title)”. It plays as it is, without removing anything."))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
-                    TextField("Search YouTube, or paste a link", text: $query)
+                    TextField(tr("搜尋 YouTube 或貼上連結", "Search YouTube, or paste a link"), text: $query)
                         .textFieldStyle(.plain)
                         .padding(9)
                         .background(Palette.panel, in: RoundedRectangle(cornerRadius: 8))
                         .onSubmit { if let pasted { use(pasted) } else { run() } }
                     if let pasted {
-                        Button("Use this link") { use(pasted) }
+                        Button(tr("使用這個連結", "Use this link")) { use(pasted) }
                             .buttonStyle(RoomButton(filled: true))
                     } else {
                         Button {
                             run()
                         } label: {
-                            Label("Search", systemImage: "magnifyingglass")
+                            Label(tr("搜尋", "Search"), systemImage: "magnifyingglass")
                         }
                         .buttonStyle(RoomButton(filled: true))
                         .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
+            .padding(.trailing, 128)
+            .frame(minHeight: 144)
+            .overlay(alignment: .topTrailing) { PairingBadge(room: room, side: 90) }
             .padding(16)
             Divider().overlay(Palette.ink.opacity(0.10))
             ScrollView {
@@ -893,19 +903,19 @@ private struct BackingTrackSheet: View {
             HStack {
                 if let url = KaraokeTrack.searchURL(query) {
                     Link(destination: url) {
-                        Label("Open in browser", systemImage: "arrow.up.right")
+                        Label(tr("在瀏覽器開啟", "Open in browser"), systemImage: "arrow.up.right")
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Palette.accent)
                 }
                 Spacer()
-                Button("Cancel", action: cancel)
+                Button(tr("取消", "Cancel"), action: cancel)
                     .buttonStyle(RoomButton())
                     .keyboardShortcut(.cancelAction)
             }
             .padding(12)
         }
-        .frame(width: 580, height: 500)
+        .frame(width: 680, height: 560)
         .background(Palette.canvas)
         .foregroundStyle(Palette.ink)
         .onAppear {
@@ -921,26 +931,26 @@ private struct BackingTrackSheet: View {
     @ViewBuilder
     private var results: some View {
         if !search.hasKey {
-            note("Searching inside Roomtone needs a YouTube API key. Open the search in your browser, then paste a video link above.")
+            note(tr("YouTube 搜尋需要 API 金鑰。請在瀏覽器搜尋並貼上影片連結。", "Searching inside Roomtone needs a YouTube API key. Open the search in your browser, then paste a video link above."))
         } else if !search.shows(query) {
-            note("Press Return to search.")
+            note(tr("按 Return 搜尋。", "Press Return to search."))
         } else if search.searching {
             ProgressView().frame(maxWidth: .infinity).padding(30)
         } else if let failure = search.failure {
             switch failure {
-            case .quota: note("Today’s 100 YouTube searches are used up. Open the search in your browser, then paste a link above.", error: true)
-            case .offline: note("YouTube couldn’t be reached. Check your connection.", error: true)
-            case .rejected(let reason): note("YouTube refused the search: \(reason)", error: true)
+            case .quota: note(tr("今天的搜尋額度已用完，請在瀏覽器搜尋後貼上連結。", "Today’s 100 YouTube searches are used up. Open the search in your browser, then paste a link above."), error: true)
+            case .offline: note(tr("連不上 YouTube，請檢查網路。", "YouTube couldn’t be reached. Check your connection."), error: true)
+            case .rejected(let reason): note(tr("YouTube 拒絕了這次搜尋：\(reason)", "YouTube refused the search: \(reason)"), error: true)
             }
         } else if search.results.isEmpty {
-            note("No backing tracks that play in Roomtone. Try other words, or open the search in your browser.")
+            note(tr("找不到可播放的伴奏。請換個關鍵字或在瀏覽器搜尋。", "No backing tracks that play in Roomtone. Try other words, or open the search in your browser."))
         } else {
             ForEach(search.results) { result in
                 HStack(spacing: 8) {
                     YouTubeResultLabel(result: result)
-                    Button("Use this") { use(result.video) }
+                    Button(tr("選這首", "Use this")) { use(result.video) }
                         .buttonStyle(RoomButton(filled: true))
-                        .accessibilityLabel("Use \(result.title)")
+                        .accessibilityLabel(tr("使用 \(result.title)", "Use \(result.title)"))
                 }
                 .padding(6)
             }
@@ -977,7 +987,7 @@ private struct SongResultsPanel: View {
                 Spacer()
                 if let browserSearch {
                     Link(destination: browserSearch) {
-                        Label("Open in browser", systemImage: "arrow.up.right")
+                        Label(tr("在瀏覽器開啟", "Open in browser"), systemImage: "arrow.up.right")
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Palette.accent)
@@ -1077,8 +1087,8 @@ private struct SongResultsPanel: View {
     private static func message(_ failure: YouTubeSearch.Failure) -> String {
         switch failure {
         case .quota: "Today’s 100 YouTube searches are used up. Open the search in your browser, or try again after midnight Pacific Time."
-        case .offline: "YouTube couldn’t be reached. Check your connection."
-        case .rejected(let reason): "YouTube refused the search: \(reason)"
+        case .offline: tr("連不上 YouTube，請檢查網路。", "YouTube couldn’t be reached. Check your connection.")
+        case .rejected(let reason): tr("YouTube 拒絕了這次搜尋：\(reason)", "YouTube refused the search: \(reason)")
         }
     }
 }
@@ -1091,22 +1101,22 @@ private struct SoundSettingsView: View {
         let sound = room.voicePreset
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Echo and reverb").font(.system(size: 15, weight: .semibold))
-                Text("These set \(sound.title)’s mix of echo and reverb. Effect amount turns the mix up or down. Choosing a sound resets them.")
+                Text(tr("迴音與殘響", "Echo and reverb")).font(.system(size: 15, weight: .semibold))
+                Text(tr("調整「\(sound.title)」的迴音與殘響比例，用效果強度調整整體音效。重新選擇音場會還原預設值。", "These set \(sound.title)’s mix of echo and reverb. Effect amount turns the mix up or down. Choosing a sound resets them."))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 MixerSlider(control: .echo, value: binding(.echo))
                 MixerSlider(control: .reverb, value: binding(.reverb))
-                Button("Reset to \(sound.title)") { room.setVoicePreset(sound) }
+                Button(tr("還原「\(sound.title)」預設值", "Reset to \(sound.title)")) { room.setVoicePreset(sound) }
                     .buttonStyle(RoomButton())
                     .disabled(room.mixer[.echo] == sound.echo && room.mixer[.reverb] == sound.reverb)
             }
             Divider()
             VStack(alignment: .leading, spacing: 12) {
-                Text("Mic cleanup").font(.system(size: 15, weight: .semibold))
+                Text(tr("麥克風降噪", "Mic cleanup")).font(.system(size: 15, weight: .semibold))
                 MixerSlider(control: .noiseReduction, value: binding(.noiseReduction))
-                Text("Softens breaths and isolated mouth clicks before echo and reverb. Set it to 0% to turn cleanup off.")
+                Text(tr("在套用音效前減少呼吸和口水音。設成 0% 即可關閉。", "Softens breaths and isolated mouth clicks before echo and reverb. Set it to 0% to turn cleanup off."))
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1114,6 +1124,8 @@ private struct SoundSettingsView: View {
         }
         .padding(24)
         .frame(width: 380)
+        .padding(.trailing, 150)
+        .overlay(alignment: .topTrailing) { PairingBadge(room: room).padding([.top, .trailing], 24) }
         .background(Palette.canvas)
         .foregroundStyle(Palette.ink)
     }

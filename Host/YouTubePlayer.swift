@@ -7,9 +7,9 @@ struct YouTubePlayer: NSViewRepresentable {
 
         var label: String {
             switch self {
-            case .ended: "Finished"
-            case .playing: "Playing"
-            case .paused: "Paused"
+            case .ended: tr("已結束", "Finished")
+            case .playing: tr("播放中", "Playing")
+            case .paused: tr("已暫停", "Paused")
             }
         }
     }
@@ -163,9 +163,9 @@ struct YouTubePlayer: NSViewRepresentable {
             } else if let value = body["state"] as? Int, let state = PlaybackState(rawValue: value) {
                 stateChanged(state)
             } else if body["blocked"] as? Bool == true {
-                failed("Press Play in YouTube to start this backing track.")
+                failed(tr("按 YouTube 的播放鍵開始。", "Press Play in YouTube to start this backing track."))
             } else if let error = body["error"] as? Int, [2, 5, 100, 101, 150, 153].contains(error) {
-                failed("This video is unavailable in the embedded player. Try another karaoke upload or open it in YouTube.")
+                failed(tr("此影片無法嵌入播放。請換一部或到 YouTube 開啟。", "This video is unavailable in the embedded player. Try another karaoke upload or open it in YouTube."))
             }
         }
 
@@ -175,7 +175,7 @@ struct YouTubePlayer: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if self.navigation === navigation, (error as NSError).code != NSURLErrorCancelled {
-                failed("YouTube could not load. Check your connection or open the video in YouTube.")
+                failed(tr("無法載入 YouTube，請檢查網路或到 YouTube 開啟。", "YouTube could not load. Check your connection or open the video in YouTube."))
             }
         }
 

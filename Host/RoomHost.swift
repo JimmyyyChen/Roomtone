@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage.CIFilterBuiltins
 import Foundation
 import Network
 import SwiftUI
@@ -9,16 +10,24 @@ final class RoomHost: ObservableObject {
 
         var label: String {
             switch self {
-            case .starting: "Opening room"
-            case .waiting: "Waiting for iPhone"
-            case .connected: "iPhone connected"
-            case .live: "Mic live"
-            case .failed: "Room unavailable"
+            case .starting: tr("正在開啟包廂", "Opening room")
+            case .waiting: tr("等待 iPhone", "Waiting for iPhone")
+            case .connected: tr("iPhone 已連線", "iPhone connected")
+            case .live: tr("收音中", "Mic live")
+            case .failed: tr("無法開啟包廂", "Room unavailable")
             }
         }
     }
 
     let ticket = RoomTicket()
+    lazy var pairingCode: NSImage? = {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(ticket.code.utf8)
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 5, y: 5)),
+              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return NSImage(cgImage: image, size: output.extent.size)
+    }()
+
     @Published private(set) var status = Status.starting
     @Published private(set) var peak: Double = 0
     @Published private(set) var audioIssue: String?

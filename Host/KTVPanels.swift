@@ -13,22 +13,13 @@ enum KTV {
     static let red = Color(red: 0.72, green: 0.22, blue: 0.17)
     static let cyan = Color(red: 0.62, green: 0.84, blue: 0.86)
     static let pink = Color(red: 0.88, green: 0.56, blue: 0.68)
-    static let blue = Color(red: 0.17, green: 0.27, blue: 0.55)
-    static let deepBlue = Color(red: 0.06, green: 0.09, blue: 0.26)
-    static let navy = Color(red: 0.03, green: 0.04, blue: 0.12)
+    static let blue = Color(red: 0.14, green: 0.32, blue: 0.31)
+    static let deepBlue = Color(red: 0.055, green: 0.16, blue: 0.17)
+    static let navy = Color(red: 0.035, green: 0.08, blue: 0.09)
     static let gold = Color(red: 0.82, green: 0.72, blue: 0.46)
     /// The blue-green glow of a vacuum fluorescent display.
     static let vfd = Color(red: 0.52, green: 0.9, blue: 0.78)
 
-    static func voiceName(_ sound: VoicePreset) -> String {
-        switch sound {
-        case .ktv: "KTV"
-        case .studio: "錄音室"
-        case .concert: "演唱會"
-        case .shower: "浴室"
-        case .church: "教堂"
-        }
-    }
 }
 
 /// Heavy screen text with a black outline and a hard shadow, the way song machines write over video.
@@ -44,8 +35,8 @@ struct OutlinedText: View {
     }
 
     var body: some View {
-        let font = Font.system(size: size, weight: .heavy)
-        let edge = max(1, size / 15)
+        let font = KTVType.key(size)
+        let edge = max(0.65, size / 20)
         ZStack {
             ForEach(0..<8, id: \.self) { step in
                 let angle = Double(step) * .pi / 4
@@ -98,14 +89,14 @@ struct KTVScreenButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: size, weight: .heavy))
-            .foregroundStyle(lit ? KTV.red : .white)
+            .font(KTVType.key(size))
+            .foregroundStyle(lit ? Color(red: 0.38, green: 0.10, blue: 0.07) : .white)
             .shadow(color: lit ? .clear : .black, radius: 0, x: 1, y: 1)
             .lineLimit(1)
             .padding(.horizontal, size * 0.8)
             .padding(.vertical, size * 0.35)
             .ktvBox(corner: size * 0.45,
-                    top: lit ? Color(red: 0.95, green: 0.88, blue: 0.62) : Color(red: 0.25, green: 0.37, blue: 0.66),
+                    top: lit ? Color(red: 0.95, green: 0.88, blue: 0.62) : Color(red: 0.21, green: 0.37, blue: 0.35),
                     bottom: lit ? KTV.orange : KTV.deepBlue,
                     edge: lit ? .white : KTV.gold)
             .brightness(configuration.isPressed ? -0.15 : 0)
@@ -133,7 +124,7 @@ enum KeyColor {
     var ink: Color { self == .yellow || self == .white ? Color(white: 0.08) : .white }
 }
 
-/// A chunky, glossy plastic key on the KTV button panel, with a Chinese name and a small English one.
+/// A chunky, glossy plastic key on the KTV button panel, with a localized name.
 struct PanelKey: ButtonStyle {
     let color: KeyColor
     var lit = false
@@ -194,7 +185,7 @@ struct PanelKey: ButtonStyle {
     }
 }
 
-/// The two-line label on a panel key.
+/// The localized label on a panel key.
 struct KeyLabel: View {
     let zh: String
     let en: String
@@ -205,12 +196,9 @@ struct KeyLabel: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text(zh).font(.system(size: 13, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.7)
-            Text(en).font(.system(size: 7, weight: .bold, design: .rounded)).tracking(0.5).opacity(0.75).lineLimit(1)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(zh + " " + en)
+        Text(tr(zh, en))
+            .font(KTVType.key(14))
+            .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
     }
 }
 
@@ -275,7 +263,7 @@ struct SongMachineFront: View {
                     silver("ROOMTONE", size: 10, weight: .black).tracking(1.5)
                     silver("KTV-2000", size: 8, weight: .bold, mono: true)
                     Spacer(minLength: 0)
-                    silver("點歌機", size: 10, weight: .heavy)
+                    silver(tr("點歌機", "KARAOKE"), size: 10, weight: .heavy)
                 }
                 display
                 HStack(spacing: 8) {
@@ -297,21 +285,21 @@ struct SongMachineFront: View {
                     key("點歌", "SONGS", .amber, lit: model.bookOpen && model.bookTab != .queue) {
                         if model.bookOpen && model.bookTab != .queue { model.bookOpen = false } else { model.openBook(.mine) }
                     }
-                    .help("Song book (⌘F)")
-                    key("已點", "QUEUE", .amber, lit: model.bookOpen && model.bookTab == .queue) {
+                    .help(tr("點歌（⌘F）", "Song book (⌘F)"))
+                    key("待播", "QUEUE", .amber, lit: model.bookOpen && model.bookTab == .queue) {
                         if model.bookOpen && model.bookTab == .queue { model.bookOpen = false } else { model.openBook(.queue) }
                     }
                     key("切歌", "SKIP", .red) { next?() }
                         .disabled(next == nil)
                     key("重唱", "REPLAY", .blue) { deck.seek(to: 0) }
                         .disabled(!saved)
-                    key(saved && !deck.isPlaying ? "播放" : "暫停", "PAUSE", .yellow) { deck.toggle() }
+                    key(saved && !deck.isPlaying ? "播放" : "暫停", saved && !deck.isPlaying ? "PLAY" : "PAUSE", .yellow) { deck.toggle() }
                         .disabled(!saved)
-                    key(instrumental ? "伴唱" : "原唱", "VOCAL", .green, lit: instrumental, lamp: true) { toggleVocals() }
+                    key(instrumental ? "伴唱" : "原唱", instrumental ? "KARAOKE" : "VOCALS", .green, lit: instrumental, lamp: true) { toggleVocals() }
                         .disabled(!saved || deck.sourceURL == nil)
                         .contextMenu {
                             if let source = deck.sourceURL {
-                                Toggle("Best Quality (RoFormer, Slower)", isOn: Binding(
+                                Toggle(tr("最高品質（RoFormer，較慢）", "Best Quality (RoFormer, Slower)"), isOn: Binding(
                                     get: { LocalTrackDeck.wantsBest(for: source) },
                                     set: { deck.chooseVersion($0 ? .roformer : .demucs) }))
                             }
@@ -319,7 +307,7 @@ struct SongMachineFront: View {
                 }
                 HStack(spacing: 5) {
                     level("音樂", "MUSIC", .music)
-                    level("麥克", "MIC", .mic)
+                    level("麥克風", "MIC", .mic)
                     level("迴音", "ECHO", .echo)
                 }
                 HStack(spacing: 5) {
@@ -334,11 +322,11 @@ struct SongMachineFront: View {
                         model.bookOpen = false
                         model.go(.room)
                     }
-                    key("擴大機", "AMP", .grey) {
+                    key("混音", "MIXER", .grey) {
                         model.bookOpen = false
                         model.go(.speaker)
                     }
-                    .help("Microphone, levels and pairing")
+                    .help(tr("麥克風、音量和配對", "Microphone, levels and pairing"))
                     key("全螢幕", "FULL", .white) { NSApp.keyWindow?.toggleFullScreen(nil) }
                 }
             }
@@ -359,8 +347,8 @@ struct SongMachineFront: View {
     /// A − and + pair for one level, which shows on the display as it changes.
     private func level(_ zh: String, _ en: String, _ control: MixerControl) -> some View {
         HStack(spacing: 5) {
-            key(zh + "▼", en + " −", .white) { nudge(control, -0.05, zh) }
-            key(zh + "▲", en + " +", .white) { nudge(control, 0.05, zh) }
+            key(zh + "▼", en + " −", .white) { nudge(control, -0.05, tr(zh, en)) }
+            key(zh + "▲", en + " +", .white) { nudge(control, 0.05, tr(zh, en)) }
         }
     }
 
@@ -380,7 +368,7 @@ struct SongMachineFront: View {
     @ViewBuilder
     private var lyricsMenu: some View {
         if lyrics.tracks.count > 1 {
-            Picker("Language", selection: Binding(get: { lyrics.selected }, set: { lyrics.choose($0) })) {
+            Picker(tr("歌詞語言", "Lyrics language"), selection: Binding(get: { lyrics.selected }, set: { lyrics.choose($0) })) {
                 ForEach(lyrics.tracks) { track in
                     Text(track.name).tag(Optional(track.id))
                 }
@@ -388,10 +376,10 @@ struct SongMachineFront: View {
             .pickerStyle(.inline)
         }
         if lyrics.shown, lyrics.current != nil {
-            Button("Show Lyrics Earlier (0.5 s)") { lyrics.nudge(-0.5) }
-            Button("Show Lyrics Later (0.5 s)") { lyrics.nudge(0.5) }
+            Button(tr("歌詞提早 0.5 秒", "Show lyrics 0.5 s earlier")) { lyrics.nudge(-0.5) }
+            Button(tr("歌詞延後 0.5 秒", "Show lyrics 0.5 s later")) { lyrics.nudge(0.5) }
             if lyrics.offset != 0 {
-                Button("Reset Timing (\(String(format: "%+.1f", lyrics.offset)) s)") { lyrics.resetTiming() }
+                Button(tr("重設時間（\(String(format: "%+.1f", lyrics.offset)) 秒）", "Reset timing (\(String(format: "%+.1f", lyrics.offset)) s)")) { lyrics.resetTiming() }
             }
         }
     }
@@ -442,7 +430,7 @@ struct SongMachineFront: View {
                 if let flash, flash.until > context.date {
                     VFDText(text: flash.text, size: 12)
                 } else {
-                    VFDText(text: "♪ " + (tv.title ?? "Roomtone KTV  請點歌"), size: 12)
+                    VFDText(text: "♪ " + (tv.title ?? tr("請選一首歌", "Pick a song")), size: 12)
                 }
                 VFDText(text: statusLine, size: 10)
                 VFDText(text: noteLine, size: 9.5, color: noteIsProblem ? KTV.orange : KTV.vfd.opacity(0.8))
@@ -472,16 +460,16 @@ struct SongMachineFront: View {
         var parts: [String] = []
         switch tv {
         case .off:
-            parts.append("STANDBY")
+            parts.append(tr("待機", "READY"))
         case .youtube:
             parts.append("YOUTUBE " + (isPlaying ? "▶" : "■"))
         case .saved:
             parts.append(deck.timeLabel(deck.position) + "/" + deck.timeLabel(deck.duration) + (deck.isPlaying ? " ▶" : " ❚❚"))
-            parts.append(instrumental ? "伴唱" : "原唱")
+            parts.append(instrumental ? tr("伴唱", "KTV") : tr("原唱", "VOC"))
             if deck.semitones != 0 { parts.append(String(format: "KEY%+d", deck.semitones)) }
         }
         let live = room.status == .live && !room.muted
-        parts.append(live ? "MIC●" : room.status == .live ? "MUTE" : phoneMissing ? "NO PHONE" : "MIC○")
+        parts.append(live ? "MIC●" : room.status == .live ? tr("靜音", "MUTE") : phoneMissing ? tr("未連線", "OFFLINE") : "MIC○")
         return parts.joined(separator: "  ")
     }
 
@@ -489,10 +477,10 @@ struct SongMachineFront: View {
         if noteIsProblem { return note }
         if let error = deck.versionError { return error }
         if let running = remover.running, running.source == deck.sourceURL {
-            return "伴唱製作中 \(Int(remover.progress * 100))%"
+            return tr("伴唱製作中 \(Int(remover.progress * 100))%", "Preparing karaoke \(Int(remover.progress * 100))%")
         }
-        if let nextTitle { return "下一首 ▶ " + nextTitle }
-        return "已點 \(room.songs.upcoming.count) 首"
+        if let nextTitle { return tr("下一首 ▶ ", "Next ▶ ") + nextTitle }
+        return tr("已點 \(room.songs.upcoming.count) 首", "Queue · \(room.songs.upcoming.count)")
     }
 }
 
@@ -545,14 +533,15 @@ struct KTVSongBook: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(5 * k)
-            .ktvBox(corner: 6 * k, top: Color(red: 0.07, green: 0.12, blue: 0.32), bottom: KTV.navy)
+            .background(KTV.navy.opacity(0.79), in: RoundedRectangle(cornerRadius: 6 * k))
+            .overlay(RoundedRectangle(cornerRadius: 6 * k).strokeBorder(KTV.gold.opacity(0.5)))
             footer
         }
         .padding(10 * k)
         .frame(width: size.width, height: size.height)
         .background {
             ZStack {
-                LinearGradient(colors: [Color(red: 0.13, green: 0.1, blue: 0.3), KTV.deepBlue, KTV.navy],
+                LinearGradient(colors: [Color(red: 0.39, green: 0.18, blue: 0.14), KTV.deepBlue, KTV.navy],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                 // Light streaks, like the song machine's background loop.
                 Canvas { context, canvas in
@@ -572,43 +561,45 @@ struct KTVSongBook: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8 * k) {
-            OutlinedText("★ 點歌", size: 24 * k)
-            OutlinedText("SONG BOOK", size: 11 * k, color: KTV.cyan)
+            Text(tr("點歌本", "Song book"))
+                .font(KTVType.heading(25 * k))
+                .tracking((AppLanguage.shared.chinese ? 3 : 0.3) * k)
+                .foregroundStyle(KTV.yellow)
             Spacer(minLength: 0)
-            OutlinedText("Roomtone KTV", size: 12 * k, color: .white)
-            Button("返回") { model.bookOpen = false }
+            Text("ROOMTONE  KTV").font(KTVType.key(12 * k)).tracking(1.5 * k).foregroundStyle(KTV.gold)
+            Button(tr("返回", "Back")) { model.bookOpen = false }
                 .buttonStyle(KTVScreenButton(size: 11 * k))
                 .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Close the song book")
+                .accessibilityLabel(tr("關閉點歌本", "Close song book"))
         }
     }
 
     private var tabs: some View {
         HStack(spacing: 6 * k) {
-            tab(.mine, "我的歌曲 \(library.songs.count)")
-            tab(.search, "YouTube 搜尋")
-            tab(.queue, "已點歌曲 \(room.songs.upcoming.count)")
+            tab(.mine, tr("我的歌曲 \(library.songs.count)", "My songs · \(library.songs.count)"))
+            tab(.search, tr("YouTube 搜尋", "Search YouTube"))
+            tab(.queue, tr("待播清單 · \(room.songs.upcoming.count)", "Queue · \(room.songs.upcoming.count)"))
             Spacer(minLength: 0)
             if model.bookTab == .mine {
-                Button("＋ 加入檔案") { actions.addFile() }
-                    .buttonStyle(KTVScreenButton(size: 10 * k))
-                    .help("Add a song or video file from this Mac")
+                Button(tr("＋ 加入檔案", "＋ Add file")) { actions.addFile() }
+                    .buttonStyle(KTVScreenButton(size: 12 * k))
+                    .help(tr("從 Mac 加入歌曲或影片", "Add audio or video from this Mac"))
             }
         }
     }
 
     private func tab(_ item: SongBookTab, _ title: String) -> some View {
         Button(title) { model.bookTab = item }
-            .buttonStyle(KTVScreenButton(lit: model.bookTab == item, size: 13 * k))
+            .buttonStyle(KTVScreenButton(lit: model.bookTab == item, size: 14 * k))
     }
 
     private var footer: some View {
         HStack(spacing: 14 * k) {
-            OutlinedText("插播 = 馬上唱", size: 10 * k, color: .white)
-            OutlinedText("點播 = 加入已點", size: 10 * k, color: .white)
+            OutlinedText(tr("立即播放會取代現在的歌曲", "Play now replaces the current song"),
+                         size: 11 * k, color: .white)
             Spacer(minLength: 0)
             if let next = room.songs.upcoming.first {
-                OutlinedText("下一首 ▶ " + next.track.name, size: 10 * k, color: KTV.cyan)
+                OutlinedText(tr("下一首 ▶ ", "Next ▶ ") + next.track.name, size: 12 * k, color: KTV.cyan)
                     .frame(maxWidth: size.width * 0.45, alignment: .trailing)
             }
         }
@@ -619,29 +610,26 @@ struct KTVSongBook: View {
     private var mine: some View {
         list {
             if library.songs.isEmpty {
-                message("還沒有歌。用 YouTube 搜尋，或加入檔案。")
+                message(tr("還沒有歌。用 YouTube 搜尋，或加入檔案。", "Search YouTube or add a file from this Mac to get started."))
             }
             ForEach(Array(library.songs.enumerated()), id: \.element.id) { index, song in
                 row(number: index + 1, id: song.id, title: song.title, detail: savedDetail(song)) {
-                    if let video = song.video, !isQueued(video) {
-                        Button("點播") { actions.add(video) }
-                            .buttonStyle(KTVScreenButton(size: 10 * k))
-                    }
-                    Button("插播") { actions.playSaved(song) }
-                        .buttonStyle(KTVScreenButton(lit: true, size: 10 * k))
+                    queueButton(song.video)
+                    Button(tr("立即播放", "Play now")) { actions.playSaved(song) }
+                        .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                 }
                 .contextMenu {
-                    Button("Remove from My Songs…") { removing = song }
+                    Button(tr("從我的歌曲移除…", "Remove from My Songs…")) { removing = song }
                 }
             }
         }
-        .confirmationDialog("Remove \(removing?.title ?? "this song") from My songs?",
+        .confirmationDialog(tr("從我的歌曲移除「\(removing?.title ?? "這首歌")」？", "Remove \(removing?.title ?? "this song") from My songs?"),
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             if let song = removing {
-                Button("Remove", role: .destructive) { library.remove(song) }
+                Button(tr("移除", "Remove"), role: .destructive) { library.remove(song) }
             }
         } message: {
-            Text(removing?.video != nil ? "Its saved video goes to the Trash." : "The file itself stays where it is.")
+            Text(removing?.video != nil ? tr("已儲存的影片會移到垃圾桶。", "Its saved video goes to the Trash.") : tr("檔案會留在原本的位置。", "The file itself stays where it is."))
         }
     }
 
@@ -650,8 +638,7 @@ struct KTVSongBook: View {
         let saved = pasted == nil ? library.matches(query) : []
         return VStack(spacing: 5 * k) {
             HStack(spacing: 6 * k) {
-                OutlinedText("搜尋", size: 13 * k, color: KTV.yellow)
-                TextField("", text: $query, prompt: Text("歌名、歌手，或貼上 YouTube 連結").foregroundStyle(.white.opacity(0.4)))
+                TextField("", text: $query, prompt: Text(tr("歌名、歌手，或貼上 YouTube 連結", "Song, artist, or YouTube link")).foregroundStyle(.white.opacity(0.65)))
                     .textFieldStyle(.plain)
                     .font(.system(size: 14 * k, weight: .bold))
                     .foregroundStyle(.white)
@@ -661,20 +648,21 @@ struct KTVSongBook: View {
                     .padding(.vertical, 5 * k)
                     .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4 * k))
                     .overlay(RoundedRectangle(cornerRadius: 4 * k).strokeBorder(KTV.yellow, lineWidth: 1.5))
-                Button("搜尋", action: submit)
+                Button(tr("搜尋", "Search"), action: submit)
                     .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                     .disabled(KaraokeTrack.searchURL(query) == nil && pasted == nil)
             }
             list {
                 if let pasted {
-                    row(number: 1, id: pasted.id, title: KaraokeTrack(video: pasted).name, detail: "YouTube 連結") {
+                    row(number: 1, id: pasted.id, title: KaraokeTrack(video: pasted).name, detail: tr("YouTube 連結", "YouTube link")) {
                         videoButtons(pasted)
                     }
                 } else {
                     ForEach(Array(saved.enumerated()), id: \.element.id) { index, song in
-                        row(number: index + 1, id: song.id, title: song.title, detail: "我的歌曲 · " + savedDetail(song)) {
-                            Button("插播") { actions.playSaved(song) }
-                                .buttonStyle(KTVScreenButton(lit: true, size: 10 * k))
+                        row(number: index + 1, id: song.id, title: song.title, detail: tr("我的歌曲 · ", "My songs · ") + savedDetail(song)) {
+                            queueButton(song.video)
+                            Button(tr("立即播放", "Play now")) { actions.playSaved(song) }
+                                .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                         }
                     }
                     youtubeResults(startingAt: saved.count)
@@ -687,22 +675,22 @@ struct KTVSongBook: View {
     private func youtubeResults(startingAt offset: Int) -> some View {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
-            message("輸入歌名或歌手，按 Enter 搜尋。")
+            message(tr("輸入歌名或歌手，按 Enter 搜尋。", "Type a song or artist, then press Return."))
         } else if !search.hasKey {
-            message("YouTube 搜尋需要 API key。可以在瀏覽器搜尋，再把連結貼上來。")
+            message(tr("YouTube 搜尋需要 API key。可以在瀏覽器搜尋，再把連結貼上來。", "Search in your browser and paste a link here. In-app search needs a YouTube API key."))
             if let url = KaraokeTrack.searchURL(query) {
-                Link(destination: url) { Text("用瀏覽器搜尋 ↗") }
-                    .buttonStyle(KTVScreenButton(size: 10 * k))
+                Link(destination: url) { Text(tr("用瀏覽器搜尋 ↗", "Open browser ↗")) }
+                    .buttonStyle(KTVScreenButton(size: 12 * k))
                     .padding(6 * k)
             }
         } else if !search.shows(query) {
-            message("按 Enter 搜尋 YouTube：「\(text)」")
+            message(tr("按 Enter 搜尋 YouTube：「\(text)」", "Press Return to search YouTube for “\(text)”."))
         } else if search.searching {
-            message("搜尋中…")
+            message(tr("搜尋中…", "Searching…"))
         } else if let failure = search.failure {
             message(Self.message(failure))
         } else if search.results.isEmpty {
-            message("找不到能播放的影片，換個關鍵字試試。")
+            message(tr("找不到能播放的影片，換個關鍵字試試。", "No playable videos found. Try another search."))
         } else {
             ForEach(Array(search.results.enumerated()), id: \.element.id) { index, result in
                 row(number: offset + index + 1, id: result.id, title: result.title, detail: result.channel) {
@@ -713,38 +701,43 @@ struct KTVSongBook: View {
     }
 
     @ViewBuilder
-    private func videoButtons(_ video: YouTubeVideo) -> some View {
-        if isQueued(video) {
-            OutlinedText("已點", size: 10 * k, color: KTV.cyan)
-        } else {
-            Button("點播") { actions.add(video) }
-                .buttonStyle(KTVScreenButton(size: 10 * k))
+    private func queueButton(_ video: YouTubeVideo?) -> some View {
+        if let video, isQueued(video) {
+            OutlinedText(tr("已加入", "Queued"), size: 12 * k, color: KTV.cyan)
+        } else if let video {
+            Button(tr("加入待播", "+ Queue")) { actions.add(video) }
+                .buttonStyle(KTVScreenButton(size: 12 * k))
         }
-        Button("插播") { actions.playVideo(video) }
-            .buttonStyle(KTVScreenButton(lit: true, size: 10 * k))
+    }
+
+    @ViewBuilder
+    private func videoButtons(_ video: YouTubeVideo) -> some View {
+        queueButton(video)
+        Button(tr("立即播放", "Play now")) { actions.playVideo(video) }
+            .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
     }
 
     private var queuePage: some View {
         list {
             if let current = room.songs.current {
-                row(number: 0, id: "now", title: current.track.name, detail: "正在播放 ▶") {
+                row(number: 0, id: "now", title: current.track.name, detail: tr("正在播放 ▶", "Playing ▶")) {
                     if let next = room.songs.upcoming.first {
-                        Button("切歌") { room.advanceSong(expected: next.id) }
-                            .buttonStyle(KTVScreenButton(lit: true, size: 10 * k))
+                        Button(tr("切歌", "Skip")) { room.advanceSong(expected: next.id) }
+                            .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                     }
                 }
             }
             if room.songs.upcoming.isEmpty {
-                message("已點 0 首。到「我的歌曲」或「YouTube 搜尋」點播。手機也可以點歌。")
+                message(tr("待播清單是空的。從「我的歌曲」或「YouTube 搜尋」加歌。", "The queue is empty. Add a song from My songs or Search YouTube."))
             }
             ForEach(Array(room.songs.upcoming.enumerated()), id: \.element.id) { index, entry in
                 row(number: index + 1, id: entry.id.uuidString, title: entry.track.name, detail: queueDetail(entry)) {
                     if index == 0, room.songs.current == nil {
-                        Button("開始") { room.advanceSong(expected: entry.id) }
-                            .buttonStyle(KTVScreenButton(lit: true, size: 10 * k))
+                        Button(tr("開始", "Play")) { room.advanceSong(expected: entry.id) }
+                            .buttonStyle(KTVScreenButton(lit: true, size: 12 * k))
                     }
-                    Button("刪除") { room.removeSong(entry.id) }
-                        .buttonStyle(KTVScreenButton(size: 10 * k))
+                    Button(tr("刪除", "Remove")) { room.removeSong(entry.id) }
+                        .buttonStyle(KTVScreenButton(size: 12 * k))
                 }
             }
         }
@@ -763,18 +756,19 @@ struct KTVSongBook: View {
                                     @ViewBuilder buttons: () -> Buttons) -> some View {
         let lit = hovered == id
         return HStack(spacing: 8 * k) {
-            Text(number == 0 ? "NOW" : String(format: "%03d", number))
+            Text(number == 0 ? tr("現正", "NOW") : String(format: "%03d", number))
                 .font(.system(size: 11 * k, weight: .heavy, design: .monospaced))
                 .foregroundStyle(KTV.yellow)
                 .frame(width: 34 * k, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 13 * k, weight: .heavy))
+                    .font(KTVType.key(15 * k))
                     .foregroundStyle(lit ? KTV.yellow : .white)
                     .shadow(color: .black, radius: 0, x: 1, y: 1)
                     .lineLimit(1)
+                    .help(title)
                 Text(detail)
-                    .font(.system(size: 9.5 * k, weight: .bold))
+                    .font(.system(size: 11 * k, weight: .bold))
                     .foregroundStyle(KTV.cyan.opacity(0.85))
                     .lineLimit(1)
             }
@@ -806,20 +800,20 @@ struct KTVSongBook: View {
     }
 
     private func savedDetail(_ song: SavedSong) -> String {
-        if BackingTracks.isBacking(song) { return "伴奏版" }
-        guard let audio = song.preparedAudio else { return "原唱" }
-        if remover.isReady(.demucs, for: audio) || remover.isReady(.roformer, for: audio) { return "伴唱 ✓" }
-        if let running = remover.running, running.source == audio { return "伴唱製作中 \(Int(remover.progress * 100))%" }
-        return "原唱"
+        if BackingTracks.isBacking(song) { return tr("伴奏版", "Backing track") }
+        guard let audio = song.preparedAudio else { return tr("原唱", "With vocals") }
+        if remover.isReady(.demucs, for: audio) || remover.isReady(.roformer, for: audio) { return tr("伴唱 ✓", "Karaoke ready ✓") }
+        if let running = remover.running, running.source == audio { return tr("伴唱製作中 \(Int(remover.progress * 100))%", "Preparing karaoke \(Int(remover.progress * 100))%") }
+        return tr("原唱", "With vocals")
     }
 
     private func queueDetail(_ entry: KaraokeQueue.Entry) -> String {
-        if let song = library.song(for: entry.video) { return "可唱 · " + savedDetail(song) }
-        guard let item = downloader.download(for: entry.video) else { return "等待下載" }
+        if let song = library.song(for: entry.video) { return tr("可唱 · ", "Ready · ") + savedDetail(song) }
+        guard let item = downloader.download(for: entry.video) else { return tr("等待下載", "Waiting to download") }
         switch item.state {
-        case .waiting, .starting: return "等待下載"
-        case .saving, .finishing: return "下載中 \(Int(item.progress * 100))%"
-        case .failed: return "下載失敗"
+        case .waiting, .starting: return tr("等待下載", "Waiting to download")
+        case .saving, .finishing: return tr("下載中 \(Int(item.progress * 100))%", "Downloading \(Int(item.progress * 100))%")
+        case .failed: return tr("下載失敗", "Download failed")
         }
     }
 
@@ -833,9 +827,9 @@ struct KTVSongBook: View {
 
     private static func message(_ failure: YouTubeSearch.Failure) -> String {
         switch failure {
-        case .quota: "今天的 YouTube 搜尋次數用完了。可以在瀏覽器搜尋，再把連結貼上來。"
-        case .offline: "連不上 YouTube，請檢查網路。"
-        case .rejected(let reason): "YouTube 拒絕了這次搜尋：\(reason)"
+        case .quota: tr("今天的 YouTube 搜尋次數用完了。可以在瀏覽器搜尋，再把連結貼上來。", "Daily YouTube limit reached. Search in a browser and paste the link.")
+        case .offline: tr("連不上 YouTube，請檢查網路。", "Check your internet connection and try again.")
+        case .rejected(let reason): tr("YouTube 拒絕了這次搜尋：\(reason)", "YouTube declined this search. \(reason)")
         }
     }
 }
@@ -860,7 +854,7 @@ struct KTVScreenMarks: View {
             VStack(spacing: 0) {
                 HStack(spacing: 6 * k) {
                     if saved {
-                        Text(instrumental ? "伴唱" : "原唱")
+                        Text(instrumental ? tr("伴唱", "Karaoke") : tr("原唱", "Vocals"))
                             .font(.system(size: 12 * k, weight: .heavy))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7 * k)
@@ -870,7 +864,7 @@ struct KTVScreenMarks: View {
                                     bottom: instrumental ? Color(red: 0.55, green: 0.28, blue: 0.1) : Color(red: 0.14, green: 0.34, blue: 0.18),
                                     edge: .white)
                         if deck.semitones != 0 {
-                            Text(String(format: "KEY %+d", deck.semitones))
+                            Text(String(format: tr("音調 %+d", "KEY %+d"), deck.semitones))
                                 .font(.system(size: 11 * k, weight: .heavy, design: .monospaced))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6 * k)
@@ -884,17 +878,19 @@ struct KTVScreenMarks: View {
                 Spacer(minLength: 0)
                 // The ticker along the bottom.
                 HStack(spacing: 8 * k) {
-                    OutlinedText("下一首", size: 11 * k, color: KTV.cyan)
-                    OutlinedText(nextTitle ?? "已點 0 首 · 請點歌", size: 12 * k, color: KTV.yellow)
+                    OutlinedText(tr("下一首", "Up next"), size: 11 * k, color: KTV.cyan)
+                    OutlinedText(nextTitle ?? tr("已點 0 首 · 請點歌", "Queue empty · Pick a song"), size: 12 * k, color: KTV.yellow)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 10 * k)
                 .padding(.vertical, 3 * k)
                 .background(LinearGradient(colors: [KTV.deepBlue.opacity(0.85), KTV.navy.opacity(0.85)], startPoint: .top, endPoint: .bottom))
                 .overlay(alignment: .top) { Rectangle().fill(KTV.gold.opacity(0.8)).frame(height: 1) }
+                // Leave the embedded YouTube player's own seek bar exposed.
+                .offset(y: saved ? 0 : 32 * k)
             }
             if saved, !deck.isPlaying, !opening, deck.duration > 0 {
-                OutlinedText("❚❚ 暫停", size: 34 * k, color: .white)
+                OutlinedText(tr("❚❚ 暫停", "❚❚ Paused"), size: 34 * k, color: .white)
             }
             if let problem {
                 Text(problem)
@@ -913,327 +909,263 @@ struct KTVScreenMarks: View {
     }
 }
 
-/// The TV with no song: the song machine's welcome screen, with the phone's QR code while none is linked.
+/// The same room ticket on every page, with a white margin around the code for phone cameras.
+struct PairingBadge: View {
+    @ObservedObject var room: RoomHost
+    var side: CGFloat = 108
+
+    var body: some View {
+        if let code = room.pairingCode {
+            let linked = room.status == .live || room.status == .connected
+            VStack(spacing: 5) {
+                Image(nsImage: code).interpolation(.none).resizable()
+                    .frame(width: side, height: side)
+                    .padding(10)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 4))
+                    .accessibilityLabel(tr("包廂配對 QR Code", "Room pairing QR code"))
+                Text(linked ? tr("iPhone 已連線", "iPhone linked") : tr("掃描配對", "Pair iPhone"))
+                    .font(KTVType.key(14)).foregroundStyle(KTV.yellow)
+                Text("Roomtone Mic").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.ink)
+            }
+            .padding(.bottom, 9)
+            .background(KTV.navy.opacity(0.96), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(KTV.gold.opacity(0.75)))
+            .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+            .help(linked ? tr("如需更換手機，請先在擴大機中斷連線。", "Disconnect the current iPhone on the mixer before switching phones.")
+                         : tr("連上相同的 Wi-Fi，再用 Roomtone Mic 掃描。", "Join the same Wi-Fi and scan with Roomtone Mic."))
+        }
+    }
+}
+
+/// The TV with no song: the song machine’s welcome screen.
 struct KTVStandby: View {
     let size: CGSize
     let queued: Int
-    let pairingCode: NSImage?
     let openBook: () -> Void
 
     private var k: CGFloat { min(2.2, max(0.6, size.height / 400)) }
 
     var body: some View {
-        HStack(spacing: 22 * k) {
-            VStack(spacing: 10 * k) {
-                OutlinedText("Roomtone KTV", size: 34 * k)
-                OutlinedText("歡迎光臨 · 請點歌", size: 16 * k, color: .white)
-                Button("★ 點歌 SONG BOOK", action: openBook)
-                    .buttonStyle(KTVScreenButton(lit: true, size: 15 * k))
-                    .padding(.top, 6 * k)
-                OutlinedText("已點 \(queued) 首", size: 11 * k, color: KTV.cyan)
-            }
-            if let pairingCode {
-                VStack(spacing: 5 * k) {
-                    OutlinedText("手機點歌", size: 14 * k)
-                    Image(nsImage: pairingCode)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 112 * k, height: 112 * k)
-                        .padding(5 * k)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 3 * k))
-                        .accessibilityLabel("Room pairing QR code")
-                    OutlinedText("用 Roomtone Mic 掃描", size: 9.5 * k, color: .white)
-                }
-                .padding(9 * k)
-                .ktvBox(corner: 8 * k)
-            }
+        VStack(spacing: 10 * k) {
+            Text("Roomtone").font(.system(size: 48 * k, weight: .semibold, design: .serif))
+                .italic().foregroundStyle(Palette.ink).shadow(radius: 3, y: 2)
+            Text(tr("今晚想唱什麼？", "What shall we sing tonight?"))
+                .font(KTVType.heading(18 * k)).foregroundStyle(Palette.ink).shadow(radius: 3)
+            Button(tr("打開點歌本", "Open song book"), action: openBook)
+                .buttonStyle(KTVScreenButton(lit: true, size: 15 * k))
+                .padding(.top, 6 * k)
+            OutlinedText(tr("已點 \(queued) 首", "Queue · \(queued)"), size: 11 * k, color: KTV.cyan)
         }
         .frame(width: size.width, height: size.height)
         .background {
-            ZStack {
-                RadialGradient(colors: [Color(red: 0.15, green: 0.13, blue: 0.38), KTV.deepBlue, KTV.navy],
-                               center: .center, startRadius: 0, endRadius: max(size.width, size.height) * 0.7)
-                Canvas { context, canvas in
-                    // Little stars, as on the machine's idle screen.
-                    for index in 0..<40 {
-                        let x = CGFloat((index * 73) % 97) / 97 * canvas.width
-                        let y = CGFloat((index * 41) % 89) / 89 * canvas.height
-                        let r = CGFloat(1 + index % 3) * k
-                        context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)), with: .color(.white.opacity(0.25)))
-                    }
-                }
-            }
+            Rooftops(wide: true)
+                .overlay(LinearGradient(colors: [KTV.navy.opacity(0.65), KTV.navy.opacity(0.18)],
+                                        startPoint: .leading, endPoint: .trailing))
         }
     }
 }
 
-// MARK: - The amp's faceplate
+// MARK: - The amplifier
 
-/// The karaoke amp, close up: brushed metal with a level meter, − + keys, DSP sound buttons with lamps,
-/// mute, and the paper sticker with the phone's pairing code.
+enum AmpLayout {
+    static let width: CGFloat = 1000, height: CGFloat = 500
+    static func center(_ knob: SpeakerKnob) -> CGPoint {
+        CGPoint(x: 136 + 182 * CGFloat(knob.rawValue), y: 163)
+    }
+}
+
+/// Printed once for the 3D receiver. The physical knobs protrude through the panel.
+/// Only the changing readouts, buttons and pairing slip are drawn over it at close range.
 struct AmpFaceplate: View {
     @ObservedObject var room: RoomHost
     let pairingCode: NSImage?
+    var printing = false
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .firstTextBaseline) {
-                engraved("ROOMTONE", size: 13, weight: .black).tracking(2)
-                engraved("KA-2000", size: 10, weight: .bold, mono: true)
+        ZStack {
+            // Cover the baked controls at close range but leave the 3D dials exposed to mouse events.
+            metal.mask {
+                Canvas { context, size in
+                    var plate = Path(CGRect(origin: .zero, size: size))
+                    if !printing {
+                        for knob in SpeakerKnob.allCases {
+                            let p = AmpLayout.center(knob)
+                            plate.addEllipse(in: CGRect(x: p.x - 78, y: p.y - 78, width: 156, height: 156))
+                        }
+                    }
+                    context.fill(plate, with: .color(.white), style: FillStyle(eoFill: true))
+                }
+            }.allowsHitTesting(false)
+            HStack(spacing: 18) {
+                Text("Roomtone").italic().font(.system(size: 35, weight: .bold, design: .serif))
+                Text("KA–2000").tracking(2).font(.system(size: 14, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(KTV.orange)
                 Spacer()
-                engraved("卡拉OK 擴大機", size: 11, weight: .heavy)
+                meter
             }
-            meter
-            row("麥克風", "MIC", .mic)
-            row("音樂", "MUSIC", .music)
-            row("效果", "EFFECT", .effect)
-            engraved("DSP 音效 VOICE", size: 9.5, weight: .heavy)
-            HStack(spacing: 6) {
-                ForEach(VoicePreset.allCases) { sound in
-                    lampButton(KTV.voiceName(sound), lit: room.voicePreset == sound, lamp: .green) { room.setVoicePreset(sound) }
-                        .help(sound.summary)
-                }
-            }
-            HStack(spacing: 6) {
-                lampButton(room.muted ? "靜音中" : "靜音", lit: room.muted, lamp: .red) {
-                    room.setLevel(.muteOutput, room.muted ? 0 : 1)
-                }
-                .accessibilityLabel(room.muted ? "Unmute mic output" : "Mute mic output")
-                SettingsLink {
-                    VStack(spacing: 3) {
-                        Color.clear.frame(width: 5, height: 5)
-                        Text("細調")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundStyle(Color(white: 0.12))
-                            .frame(width: 52, height: 22)
-                            .background(metalKey)
+            .frame(width: 890)
+            .position(x: 500, y: 49)
+            ForEach(SpeakerKnob.allCases) { knob in
+                let p = AmpLayout.center(knob)
+                if printing {
+                    ForEach(0...20, id: \.self) { index in
+                        Capsule().fill(index % 5 == 0 ? KTV.orange : Palette.ink.opacity(0.78))
+                            .frame(width: 3, height: index % 5 == 0 ? 13 : 6)
+                            .offset(y: -69)
+                            .rotationEffect(.degrees(Double(index) * 13.5 - 135))
+                            .position(p)
                     }
                 }
-                .buttonStyle(.plain)
-                .help("Echo, reverb, and mic cleanup")
-                Spacer()
-                Button {
-                    LivingRoomModel.shared.go(.tv)
-                } label: {
-                    VStack(spacing: 3) {
-                        Color.clear.frame(width: 5, height: 5)
-                        Text("返回 ▶ 電視")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundStyle(Color(white: 0.12))
-                            .frame(width: 86, height: 22)
-                            .background(metalKey)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back to the TV")
+                level(knob).position(x: p.x, y: 269)
             }
-            pairing
+            HStack(spacing: 26) {
+                pairing.frame(width: 344, height: 142)
+                VStack(spacing: 15) {
+                    HStack(spacing: 9) {
+                        ForEach(VoicePreset.allCases) { preset in
+                            let chosen = room.voicePreset == preset
+                            Button(preset == .ktv ? "KTV" : preset.title) { room.setVoicePreset(preset) }
+                                .buttonStyle(PanelKey(color: chosen ? .yellow : .grey, lit: chosen, lamp: true,
+                                                      width: 98, height: 42))
+                                .accessibilityAddTraits(chosen ? .isSelected : [])
+                                .help(preset.summary)
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Button(room.muted ? tr("解除靜音", "Unmute mic") : tr("麥克風靜音", "Mute mic")) {
+                            room.setLevel(.muteOutput, room.muted ? 0 : 1)
+                        }
+                        .buttonStyle(PanelKey(color: .red, lit: room.muted, lamp: true, width: 164, height: 44))
+                        SettingsLink { Text(tr("細調與降噪", "Fine-tune")) }
+                            .buttonStyle(PanelKey(color: .white, width: 162, height: 44))
+                            .help(tr("迴音、殘響與降噪", "Echo, reverb and mic cleanup"))
+                        Button(tr("回到電視  ▶", "Back to TV  ▶")) { LivingRoomModel.shared.go(.tv) }
+                            .buttonStyle(PanelKey(color: .green, width: 176, height: 44))
+                    }
+                    Text(tr("上下拖曳旋鈕、捲動滾輪或按 − / ＋ 調整", "Drag a dial up or down, scroll, or press − / +"))
+                        .font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.ink.opacity(0.85))
+                }
+                .font(KTVType.key(17))
+            }
+            .position(x: 500, y: 397)
         }
-        .padding(16)
-        .frame(width: 310)
-        .background(brushedMetal)
+        .frame(width: AmpLayout.width, height: AmpLayout.height)
+        .foregroundStyle(Palette.ink)
     }
 
-    // MARK: Parts
+    private var metal: some View {
+        LinearGradient(colors: [Color(red: 0.32, green: 0.28, blue: 0.23),
+                                Color(red: 0.18, green: 0.17, blue: 0.15),
+                                Color(red: 0.105, green: 0.14, blue: 0.135)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                Canvas { context, size in
+                    for y in stride(from: 0, to: Int(size.height), by: 2) {
+                        context.fill(Path(CGRect(x: 0, y: CGFloat(y), width: size.width, height: 1)),
+                                     with: .color(.white.opacity(Double(y % 13) / 180)))
+                    }
+                }
+                Rectangle().fill(KTV.gold.opacity(0.6)).frame(width: 916, height: 2).position(x: 500, y: 308)
+                ForEach([20, 980], id: \.self) { x in
+                    ForEach([20, 480], id: \.self) { y in
+                        Screw().scaleEffect(2.3).position(x: CGFloat(x), y: CGFloat(y))
+                    }
+                }
+            }
+            .overlay(Rectangle().strokeBorder(.white.opacity(0.24), lineWidth: 3))
+    }
+
+    private func level(_ knob: SpeakerKnob) -> some View {
+        let value = room.mixer.level(knob.control)
+        let percent = Int(room.mixer[knob.control])
+        let change: (Double) -> Void = { delta in
+            room.setLevel(knob.control, min(1, max(0, value + delta)))
+        }
+        return VStack(spacing: 6) {
+            Text(knob.label).font(KTVType.key(19))
+            HStack(spacing: 6) {
+                Button("−") { change(-0.05) }
+                    .accessibilityLabel(tr("降低", "Decrease ") + knob.label)
+                VFDText(text: "\(percent)", size: 20, color: KTV.orange)
+                    .frame(width: 54, height: 33)
+                    .background(.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 4))
+                    .accessibilityLabel(knob.label)
+                    .accessibilityValue("\(percent)%")
+                    .accessibilityAdjustableAction { change($0 == .increment ? 0.05 : -0.05) }
+                Button("+") { change(0.05) }
+                    .accessibilityLabel(tr("提高", "Increase ") + knob.label)
+            }
+            .font(.system(size: 23, weight: .bold))
+            .buttonStyle(PanelKey(color: .grey, width: 41, height: 33))
+        }
+    }
 
     private var meter: some View {
-        HStack(spacing: 6) {
-            VFDText(text: "MIC", size: 10)
-            HStack(spacing: 2) {
+        let live = room.status == .live && !room.muted
+        return HStack(spacing: 12) {
+            VFDText(text: tr("麥克風", "MIC"), size: 16)
+            HStack(spacing: 3) {
                 ForEach(0..<18, id: \.self) { index in
-                    let on = room.status == .live && !room.muted && Double(index) / 18 < room.peak
                     RoundedRectangle(cornerRadius: 1)
                         .fill(index < 12 ? KTV.vfd : index < 15 ? KTV.yellow : KTV.red)
-                        .opacity(on ? 1 : 0.13)
-                        .shadow(color: on ? KTV.vfd.opacity(0.7) : .clear, radius: 2)
-                        .frame(width: 8, height: 9)
+                        .opacity(live && Double(index) / 18 < room.peak ? 1 : 0.15)
+                        .frame(width: 11, height: 14)
                 }
-            }
-            .animation(.linear(duration: 0.08), value: room.peak)
+            }.accessibilityHidden(true)
             Spacer(minLength: 0)
-            VFDText(text: statusText, size: 9.5, color: room.status == .live && !room.muted ? KTV.vfd : KTV.orange)
+            VFDText(text: room.muted ? tr("已靜音", "Muted") : room.status.label,
+                    size: 16, color: live ? KTV.vfd : KTV.orange)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .background(Color(red: 0.02, green: 0.06, blue: 0.05), in: RoundedRectangle(cornerRadius: 3))
-        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.black, lineWidth: 2))
+        .padding(.horizontal, 16)
+        .frame(width: 566, height: 44)
+        .background(Color(red: 0.02, green: 0.06, blue: 0.05), in: RoundedRectangle(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.black, lineWidth: 3))
     }
 
-    private var statusText: String {
-        switch room.status {
-        case .live: room.muted ? "MUTE" : "LIVE"
-        case .connected: "LINKED"
-        case .waiting, .starting: "NO PHONE"
-        case .failed: "ERROR"
-        }
-    }
-
-    private func row(_ zh: String, _ en: String, _ control: MixerControl) -> some View {
-        let value = room.mixer.level(control)
-        return HStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 0) {
-                engraved(zh, size: 11, weight: .heavy)
-                engraved(en, size: 7, weight: .bold)
+    @ViewBuilder private var pairing: some View {
+        HStack(spacing: 12) {
+            if let pairingCode {
+                Image(nsImage: pairingCode).interpolation(.none).resizable()
+                    .frame(width: 104, height: 104).padding(9).background(.white)
+                    .accessibilityLabel(tr("配對 QR Code", "Pairing QR code"))
             }
-            .frame(width: 44, alignment: .leading)
-            stepKey("−") { room.setLevel(control, max(0, value - 0.05)) }
-            HStack(spacing: 2) {
-                ForEach(0..<12, id: \.self) { index in
-                    let on = Double(index) < (value * 12).rounded()
-                    Rectangle()
-                        .fill(on ? KTV.orange : Color.black.opacity(0.55))
-                        .shadow(color: on ? KTV.orange.opacity(0.8) : .clear, radius: 2)
-                        .frame(width: 7, height: 10)
+            switch room.status {
+            case .failed(let message):
+                VStack {
+                    Text(message).lineLimit(3)
+                    Button(tr("重試", "Retry")) { room.start() }
+                        .buttonStyle(PanelKey(color: .amber, width: 112, height: 40))
                 }
-            }
-            .padding(3)
-            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 2))
-            stepKey("+") { room.setLevel(control, min(1, value + 0.05)) }
-            engraved("\(Int((value * 100).rounded()))", size: 10, weight: .bold, mono: true)
-                .frame(width: 26, alignment: .trailing)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(control.title)
-    }
-
-    private func stepKey(_ text: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(text)
-                .font(.system(size: 14, weight: .heavy))
-                .foregroundStyle(Color(white: 0.12))
-                .frame(width: 24, height: 22)
-                .background(metalKey)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func lampButton(_ title: String, lit: Bool, lamp: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Circle()
-                    .fill(lit ? lamp : Color(white: 0.25))
-                    .shadow(color: lit ? lamp : .clear, radius: 3)
-                    .frame(width: 5, height: 5)
-                Text(title)
-                    .font(.system(size: 10, weight: .heavy))
-                    .foregroundStyle(Color(white: 0.12))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(width: 46, height: 22)
-                    .background(metalKey)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(lit ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private var pairing: some View {
-        switch room.status {
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                engraved(message, size: 10, weight: .semibold)
-                Button("重新啟動 Try again") { room.start() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .heavy))
-                    .foregroundStyle(Color(white: 0.12))
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(metalKey)
-            }
-        case .waiting, .starting:
-            HStack(spacing: 10) {
-                if let pairingCode {
-                    Image(nsImage: pairingCode)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 84, height: 84)
-                        .accessibilityLabel("Room pairing QR code")
+            case .connected, .live:
+                VStack(spacing: 12) {
+                    Text(room.status.label).font(KTVType.key(18))
+                    Button(tr("中斷 iPhone 連線", "Disconnect iPhone")) { room.dropPhone() }
+                        .font(KTVType.key(16))
+                        .buttonStyle(PanelKey(color: .grey, width: 172, height: 44))
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("手機麥克風 配對")
-                        .font(.system(size: 12, weight: .heavy))
+            case .waiting, .starting:
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(tr("連接 iPhone", "Pair iPhone"))
+                        .font(.system(size: 20, weight: .heavy))
                         .foregroundStyle(KTV.red)
-                    Text("Open Roomtone Mic on your iPhone and scan.")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.black.opacity(0.7))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button(copied ? "已複製 ✓" : "複製代碼 Copy code") {
+                    Text(tr("在同一個 Wi-Fi 下，用 Roomtone Mic 掃描。", "On the same Wi-Fi, scan with Roomtone Mic."))
+                        .font(.system(size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    Button(copied ? tr("已複製 ✓", "Copied ✓") : tr("複製配對碼", "Copy code")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(room.ticket.code, forType: .string)
                         copied = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: .heavy))
-                    .foregroundStyle(KTV.blue)
+                    .buttonStyle(.plain).font(.system(size: 16, weight: .heavy))
+                    .foregroundStyle(Color(red: 0.04, green: 0.33, blue: 0.31))
                 }
-            }
-            .padding(8)
-            .background(Color(red: 0.98, green: 0.97, blue: 0.92), in: RoundedRectangle(cornerRadius: 3))
-            .rotationEffect(.degrees(-1.2))
-            .shadow(color: .black.opacity(0.35), radius: 1, y: 1)
-        case .connected, .live:
-            HStack(spacing: 8) {
-                Circle().fill(KTV.vfd).shadow(color: KTV.vfd, radius: 3).frame(width: 6, height: 6)
-                engraved("手機已連線 iPhone linked", size: 10.5, weight: .heavy)
-                Spacer()
-                Button("中斷") { room.dropPhone() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .heavy))
-                    .foregroundStyle(Color(white: 0.12))
-                    .frame(width: 44, height: 22)
-                    .background(metalKey)
-                    .accessibilityLabel("Disconnect iPhone")
             }
         }
-    }
-
-    private func engraved(_ text: String, size: CGFloat, weight: Font.Weight, mono: Bool = false) -> some View {
-        Text(text)
-            .font(.system(size: size, weight: weight, design: mono ? .monospaced : .default))
-            .foregroundStyle(Color(white: 0.16))
-            .shadow(color: .white.opacity(0.55), radius: 0, x: 0, y: 1)
-            .lineLimit(2)
-    }
-
-    private var metalKey: some View {
-        RoundedRectangle(cornerRadius: 3)
-            .fill(LinearGradient(colors: [Color(white: 0.93), Color(white: 0.66)], startPoint: .top, endPoint: .bottom))
-            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.black.opacity(0.45), lineWidth: 1))
-            .shadow(color: .black.opacity(0.45), radius: 0.5, y: 1.5)
-    }
-
-    private var brushedMetal: some View {
-        let shape = RoundedRectangle(cornerRadius: 7)
-        return shape
-            .fill(LinearGradient(colors: [Color(white: 0.8), Color(white: 0.64), Color(white: 0.72)],
-                                 startPoint: .top, endPoint: .bottom))
-            .overlay {
-                Canvas { context, size in
-                    var seed: UInt64 = 11
-                    for y in stride(from: 0.0, to: size.height, by: 1) {
-                        seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                        let alpha = Double((seed >> 33) % 100) / 100 * 0.09
-                        context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)),
-                                     with: .color(seed % 2 == 0 ? .white.opacity(alpha) : .black.opacity(alpha)))
-                    }
-                }
-                .clipShape(shape)
-            }
-            .overlay(shape.strokeBorder(.black.opacity(0.55), lineWidth: 1))
-            .overlay {
-                GeometryReader { proxy in
-                    ForEach(0..<4, id: \.self) { corner in
-                        Screw()
-                            .position(x: corner % 2 == 0 ? 8 : proxy.size.width - 8,
-                                      y: corner < 2 ? 8 : proxy.size.height - 8)
-                    }
-                }
-            }
-            .shadow(color: .black.opacity(0.7), radius: 12, y: 5)
+        .padding(10)
+        .foregroundStyle(.black)
+        .background(Color(red: 1, green: 0.95, blue: 0.83), in: RoundedRectangle(cornerRadius: 4))
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.55), radius: 3, y: 3)
     }
 }

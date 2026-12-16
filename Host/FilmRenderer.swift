@@ -5,26 +5,26 @@ import SceneKit
 
 /// How the film on top of the 3D room looks. All amounts go from 0 (none) up.
 struct FilmLookSettings {
-    /// The room is drawn at this many pixels per point, then blown up: lower is softer.
-    var renderScale: CGFloat = 0.85
+    /// Extra samples for cabinet edges and circular trim, capped on large displays.
+    var renderScale: CGFloat = 1.5
     /// Film grain, and how big a grain is in points.
     var grain: Float = 0.04
     var grainSize: Float = 1.15
     /// A red-orange glow that bleeds out around bright lights, like on film.
-    var halation: Float = 0.3
+    var halation: Float = 0.42
     /// Extra blur on top of the low resolution.
-    var softness: Float = 0.2
-    var vignette: Float = 0.42
+    var softness: Float = 0.12
+    var vignette: Float = 0.32
     /// Colors split a little at the edges, like a cheap lens.
     var fringe: Float = 0.35
-    var saturation: Float = 1.08
+    var saturation: Float = 0.98
     /// The film's frame wobbles a little from frame to frame, in points.
     var weave: Float = 0.15
     /// The whole picture breathes a little brighter and darker.
     var flicker: Float = 0.018
 }
 
-/// Draws a SceneKit scene small, then blows it up onto the screen through a film look:
+/// Draws a SceneKit scene and applies a film look:
 /// soft focus, halation, grain, faded blacks and a vignette. Works for the window and for still pictures.
 final class FilmRenderer {
     let device: MTLDevice
@@ -38,6 +38,7 @@ final class FilmRenderer {
     private var color: MTLTexture?
     private var depth: MTLTexture?
     private var frame: UInt32 = 0
+    private var firstFrame: TimeInterval?
 
     init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(), output: MTLPixelFormat = .bgra8Unorm_srgb) {
         guard let device, let queue = device.makeCommandQueue() else { return nil }
@@ -60,8 +61,9 @@ final class FilmRenderer {
     /// Draws the scene seen from `pointOfView` at `time` into `target` (sized `points` × the target's scale).
     func draw(scene: SCNScene, pointOfView: SCNNode, time: TimeInterval, points: CGSize,
               into target: MTLTexture, commandBuffer: MTLCommandBuffer) {
-        let width = max(16, Int((points.width * look.renderScale).rounded()))
-        let height = max(16, Int((points.height * look.renderScale).rounded()))
+        let scale = min(look.renderScale, sqrt(3_600_000 / max(1, points.width * points.height)))
+        let width = max(16, Int((points.width * scale).rounded()))
+        let height = max(16, Int((points.height * scale).rounded()))
         prepare(width: width, height: height)
         guard let color, let depth else { return }
 
@@ -95,6 +97,11 @@ final class FilmRenderer {
         params.outSize = SIMD2(Float(target.width), Float(target.height))
         params.srcSize = SIMD2(Float(width), Float(height))
         params.frame = Float(frame % 4096)
+        if firstFrame == nil { firstFrame = time }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        params.seconds = reduceMotion ? 0 : Float(time - (firstFrame ?? time))
+        // Fade the smoke as the camera passes the table and approaches the gear.
+        params.smoke = min(1, max(0, (pointOfView.simdWorldPosition.z + 0.7) / 2.3))
         let pointsPerPixel = Float(points.width) / Float(target.width)
         params.grain = look.grain
         params.grainSize = look.grainSize / max(pointsPerPixel, 0.01)
@@ -103,7 +110,7 @@ final class FilmRenderer {
         params.vignette = look.vignette
         params.fringe = look.fringe * 0.004
         params.saturation = look.saturation
-        let wobble = look.weave / Float(max(points.width, 1))
+        let wobble = reduceMotion ? 0 : look.weave / Float(max(points.width, 1))
         params.weave = SIMD2(wobble * jitter(frame, 1), wobble * 0.6 * jitter(frame, 2))
         params.flicker = 1 + look.flicker * jitter(frame / 2, 3)
 
@@ -172,7 +179,8 @@ final class FilmRenderer {
         var fringe: Float = 0
         var saturation: Float = 1
         var flicker: Float = 1
-        var pad: Float = 0
+        var seconds: Float = 0
+        var smoke: Float = 0
     }
 
     private static let shader = """
@@ -184,7 +192,7 @@ final class FilmRenderer {
     struct Params {
         float2 outSize; float2 srcSize; float2 weave;
         float frame; float grain; float grainSize; float halation; float softness;
-        float vignette; float fringe; float saturation; float flicker; float pad;
+        float vignette; float fringe; float saturation; float flicker; float seconds; float smoke;
     };
 
     vertex VOut filmVertex(uint id [[vertex_id]]) {
@@ -211,6 +219,24 @@ final class FilmRenderer {
     static float3 toDisplay(float3 c) { return pow(max(c, 0.0), 1.0 / 2.2); }
     static float3 toLinear(float3 c) { return pow(max(c, 0.0), 2.2); }
 
+    // Trace contrast along a silhouette, smoothing stair steps without blurring the whole picture.
+    static float3 antialias(texture2d<float> src, sampler s, float2 uv, float2 pixel, float3 center) {
+        const float3 weights = float3(0.299, 0.587, 0.114);
+        float nw = dot(src.sample(s, uv - pixel, level(0)).rgb, weights);
+        float ne = dot(src.sample(s, uv + pixel * float2(1,-1), level(0)).rgb, weights);
+        float sw = dot(src.sample(s, uv + pixel * float2(-1,1), level(0)).rgb, weights);
+        float se = dot(src.sample(s, uv + pixel, level(0)).rgb, weights);
+        float low = min(min(nw,ne), min(sw,se)), high = max(max(nw,ne), max(sw,se));
+        if (high - low < max(0.002, high * 0.12)) return center;
+        float2 tangent = float2(sw + se - nw - ne, nw + sw - ne - se);
+        float scale = min(abs(tangent.x), abs(tangent.y)) + 0.04 * (nw + ne + sw + se) + 0.0005;
+        float2 step = pixel * clamp(tangent / scale, -6.0, 6.0);
+        float3 inner = 0.5 * (src.sample(s, uv - step / 6, level(0)).rgb + src.sample(s, uv + step / 6, level(0)).rgb);
+        float3 outer = 0.5 * inner + 0.25 * (src.sample(s, uv - step / 2, level(0)).rgb + src.sample(s, uv + step / 2, level(0)).rgb);
+        float luma = dot(outer, weights);
+        return mix(center, luma < low || luma > high ? inner : outer, 0.78);
+    }
+
     fragment float4 filmFragment(VOut in [[stage_in]],
                                  texture2d<float> src [[texture(0)]],
                                  constant Params& P [[buffer(0)]]) {
@@ -221,6 +247,7 @@ final class FilmRenderer {
 
         // A cheap lens: the picture is soft, and red and blue land a little apart at the edges.
         float3 sharp = float3(src.sample(s, uv + split).r, src.sample(s, uv).g, src.sample(s, uv - split).b);
+        sharp = antialias(src, s, uv, 1.0 / P.srcSize, sharp);
         float3 soft = src.sample(s, uv, level(1.4)).rgb;
         float3 c = mix(sharp, soft, P.softness);
 
@@ -231,7 +258,7 @@ final class FilmRenderer {
         c += bleed * float3(1.0, 0.32, 0.12) * P.halation;
         c *= P.flicker;
 
-        // Film tone, worked in display space: faded warm blacks, soft highlights, amber shadows and lights.
+        // Film tone, worked in display space: faded warm blacks, soft highlights, jade shadows and apricot highlights.
         float3 g = toDisplay(c);
         float luma = dot(g, float3(0.299, 0.587, 0.114));
         g = mix(float3(luma), g, P.saturation);
@@ -239,8 +266,19 @@ final class FilmRenderer {
         g *= 1.22;
         float shadow = 1.0 - smoothstep(0.0, 0.45, luma);
         float light = smoothstep(0.45, 1.0, luma);
-        g += shadow * float3(0.014, 0.004, -0.010) + light * float3(0.032, 0.012, -0.028);
+        g += shadow * float3(-0.005, 0.024, 0.023) + light * float3(0.071, 0.019, -0.048);
         g = float3(0.022, 0.016, 0.012) + g * (1.0 - 0.025);
+
+        // Fine smoke drifting up through the apricot and jade light at the sides of the room.
+        float veil = P.smoke * smoothstep(0.09, 0.32, abs(d.x)) * (1.0 - smoothstep(0.28, 0.74, uv.y));
+        if (veil > 0.0) {
+            float2 flow = float2(d.x * P.srcSize.x / P.srcSize.y, d.y) * float2(3.2, 6.5);
+            flow += float2(-0.035, 0.084) * P.seconds;
+            flow.y += 0.87 * noise(flow * 0.83 + P.seconds * 0.024) + 0.19 * noise(flow * 2.5);
+            float density = noise(flow) * 0.64 + noise(flow * 2.8) * 0.25 + noise(flow * 6.2) * 0.11;
+            float3 tint = mix(float3(1.0, 0.77, 0.62), float3(0.63, 0.93, 0.92), uv.x);
+            g += tint * veil * smoothstep(0.45, 0.84, density) * 0.085;
+        }
 
         // Vignette.
         float2 e = d * float2(1.0, 0.82);
@@ -272,6 +310,9 @@ final class FilmRoomView: NSView {
 
     private let film: FilmRenderer?
     private var link: CADisplayLink?
+    /// Skip the hidden 3D pass during a movie, except to lay out a resized stage.
+    var coveredByVideo = false
+    private var needsFrame = true
     private var drag: (knob: SpeakerKnob, start: Double, y: CGFloat)?
 
     init(room: LivingRoomScene) {
@@ -336,16 +377,18 @@ final class FilmRoomView: NSView {
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
         room.viewSize = bounds.size
+        needsFrame = true
     }
 
     @objc private func tick() {
-        guard let film, let metalLayer, bounds.width > 0,
-              let drawable = metalLayer.nextDrawable(),
-              let commands = film.queue.makeCommandBuffer() else { return }
         let time = CACurrentMediaTime()
         room.update(at: time)
+        guard !coveredByVideo || needsFrame, let film, let metalLayer, bounds.width > 0,
+              let drawable = metalLayer.nextDrawable(),
+              let commands = film.queue.makeCommandBuffer() else { return }
         film.draw(scene: room.scene, pointOfView: room.cameraNode, time: time, points: bounds.size,
                   into: drawable.texture, commandBuffer: commands)
+        needsFrame = false
         commands.present(drawable)
         commands.commit()
         room.publishScreenRect(film.renderer, renderSize: film.renderSize)
@@ -374,7 +417,7 @@ final class FilmRoomView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if knob(at: point) != nil {
+        if room.spot == .speaker, knob(at: point) != nil {
             NSCursor.openHand.set()
         } else if spot(at: point) != nil || songBook(at: point) {
             NSCursor.pointingHand.set()
@@ -386,7 +429,7 @@ final class FilmRoomView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
-        guard let knob = knob(at: point) else {
+        guard room.spot == .speaker, let knob = knob(at: point) else {
             drag = nil
             return
         }
@@ -418,7 +461,7 @@ final class FilmRoomView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard let knob = knob(at: point) else {
+        guard room.spot == .speaker, let knob = knob(at: point) else {
             super.scrollWheel(with: event)
             return
         }

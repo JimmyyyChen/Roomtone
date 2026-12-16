@@ -13,6 +13,7 @@ final class LivingRoomModel: ObservableObject {
     private(set) lazy var scene: LivingRoomScene = {
         let scene = LivingRoomScene()
         scene.onScreenRect = { [weak self] rect in self?.screenMoved(rect) }
+        scene.onAmpRect = { [weak self] rect in self?.amp = rect }
         scene.onMachineRect = { [weak self] rect in self?.machine = rect }
         scene.onArrival = { [weak self] spot in self?.arrived = spot }
         return scene
@@ -20,18 +21,23 @@ final class LivingRoomModel: ObservableObject {
     /// The muted player whose picture shows on the TV for saved videos. It follows the song's sound.
     let video = LocalVideoView.Coordinator()
     @Published private(set) var spot = RoomSpot.room
-    /// The spot the camera has walked to and stopped at; nil while it walks. The amp's panel and the room's
-    /// movie bars wait for it.
+    /// The amp's controls appear once the camera stops moving.
     @Published private(set) var arrived: RoomSpot? = .room
     /// Where the TV's screen is in the view while it faces the camera.
     @Published private(set) var screen: CGRect?
     /// Where the song machine's front is in the view while the camera is at the TV.
     @Published private(set) var machine: CGRect?
-    /// The knob being turned, shown by name and level for a moment.
+    @Published private(set) var amp: CGRect?
+    /// Current knob, retained briefly after a scroll gesture.
     @Published private(set) var turning: SpeakerKnob?
-    /// The mouse or keyboard was used lately, so the menus show. While a song is on the TV and nobody
-    /// touches anything, the video fills the window instead.
-    @Published private(set) var active = true
+    /// The video fills the stage. Mouse motion reveals the TV without switching Spaces.
+    @Published private(set) var videoExpanded = false
+    enum VideoMode { case absent, away, paused, playing }
+    private var videoMode = VideoMode.absent
+    weak var stageView: NSView?
+    private var requestedFullScreen = false
+    private var restoreWindow: DispatchWorkItem?
+    private var scanning = false
     /// The song book (點歌): My songs, a YouTube search and the songs in line, shown on the TV.
     @Published var bookOpen = false
     @Published var bookTab = SongBookTab.mine
@@ -50,12 +56,15 @@ final class LivingRoomModel: ObservableObject {
     }
 
     func go(_ next: RoomSpot) {
+        guard next != spot else { return }
+        leaveTV()
         spot = next
         if photos == nil { scene.go(to: next, animated: true) } else { arrived = next }
     }
 
     /// Opens a page of the song book, on the TV.
     func openBook(_ tab: SongBookTab) {
+        leaveTV()
         bookTab = tab
         bookOpen = true
         if spot != .tv { go(.tv) }
@@ -75,9 +84,9 @@ final class LivingRoomModel: ObservableObject {
         if tv == .off {
             if spot == .tv { go(.room) }
         } else {
-            // A new song: close the song book and watch it, unless a knob is being turned right now.
+            // Keep the mixer in view when someone starts a song from their phone.
             bookOpen = false
-            if turning == nil, spot != .tv { go(.tv) }
+            if turning == nil, spot == .room { go(.tv) }
         }
     }
 
@@ -93,34 +102,95 @@ final class LivingRoomModel: ObservableObject {
         turning = knob
     }
 
-    /// Starts listening for the mouse and keys anywhere in the app.
-    func watchActivity() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
-        ) { [weak self] event in
-            MainActor.assumeIsolated { self?.stir() }
-            return event
-        }
-        stir()
+    private func leaveTV() {
+        idle?.cancel()
+        scanning = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        if videoExpanded { videoExpanded = false }
     }
 
-    /// Someone touched the mouse or keyboard: show the menus, and hide them again after a few quiet seconds.
-    func stir() {
+    func updateVideo(_ mode: VideoMode) {
+        videoMode = mode
         idle?.cancel()
-        if !active { withAnimation(.easeInOut(duration: 0.6)) { active = true } }
-        let later = DispatchWorkItem { [weak self] in
-            withAnimation(.easeInOut(duration: 0.9)) { self?.active = false }
+        restoreWindow?.cancel()
+        guard mode == .playing || mode == .paused else {
+            leaveTV()
+            if mode == .absent, requestedFullScreen {
+                // Give the next queued video time to open without a round trip through the desktop.
+                let restore = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    requestedFullScreen = false
+                    if let window = stageView?.window, window.styleMask.contains(.fullScreen) {
+                        window.toggleFullScreen(nil)
+                    }
+                }
+                restoreWindow = restore
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: restore)
+            }
+            return
         }
+        if monitor == nil {
+            stageView?.window?.acceptsMouseMovedEvents = true
+            // A stationary click, scroll, or keystroke must not change the picture size.
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+            ) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if let view = self?.stageView, let window = view.window,
+                       event.window === window, event.deltaX != 0 || event.deltaY != 0,
+                       view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                        self?.revealTV()
+                    }
+                }
+                return event
+            }
+        }
+        guard mode == .playing, !videoExpanded else { return }
+        if requestedFullScreen {
+            scheduleExpansion()
+        } else {
+            expandVideo()
+        }
+    }
+
+    func expandVideo() {
+        guard videoMode == .playing || videoMode == .paused else { return }
+        idle?.cancel()
+        if scanning || NSEvent.pressedMouseButtons != 0 || stageView?.window?.attachedSheet != nil {
+            scheduleExpansion()
+            return
+        }
+        if !requestedFullScreen, let window = stageView?.window, window.isKeyWindow,
+           !window.styleMask.contains(.fullScreen), window.styleMask.contains(.resizable) {
+            requestedFullScreen = true
+            window.toggleFullScreen(nil)
+        }
+        videoExpanded = true
+    }
+
+    func revealTV() {
+        if videoExpanded { videoExpanded = false }
+        scheduleExpansion()
+    }
+
+    func hoverCode(_ inside: Bool) {
+        scanning = inside
+        scheduleExpansion()
+    }
+
+    private func scheduleExpansion() {
+        idle?.cancel()
+        guard videoMode == .playing, !scanning, !videoExpanded else { return }
+        let later = DispatchWorkItem { [weak self] in self?.expandVideo() }
         idle = later
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: later)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: later)
     }
 }
 
 /// The whole Mac window: a 3D living room set up like a 2000s Taiwanese KTV room. The TV is the song machine's
 /// screen (點歌 pages, the welcome screen, 下一首), a KTV button panel sits under it, and the amp's faceplate
-/// sets the mic. While a song plays and nobody touches anything, its video fills the window as it is, with no
-/// film look; moving the mouse pulls back to the TV and brings the panel back.
+/// sets the mic. Music videos fill the stage while the pointer is still.
 struct LivingRoomStage<Player: View, Book: View>: View {
     @ObservedObject var room: RoomHost
     @ObservedObject var deck: LocalTrackDeck
@@ -131,8 +201,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
     /// A line about the song: how it's playing, or what went wrong.
     let note: String
     let noteIsProblem: Bool
-    /// The pairing QR code for Roomtone Mic.
-    let pairingCode: NSImage?
+    let hasVideo: Bool
     /// Plays the next song in Up next, if there is one.
     let next: (() -> Void)?
     /// The song at full quality: YouTube, a saved video with its lyrics, or the getting-ready card.
@@ -141,18 +210,26 @@ struct LivingRoomStage<Player: View, Book: View>: View {
     @ViewBuilder let songBook: (CGSize) -> Book
     @ObservedObject var model = LivingRoomModel.shared
 
-    private var menusShown: Bool { model.active || model.bookOpen }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The song fills the window: it's on the TV, and nobody is using the menus.
-    private var fullScreen: Bool {
-        model.spot == .tv && tv != .off && !menusShown && !opening
+    private var videoMode: LivingRoomModel.VideoMode {
+        guard hasVideo, !opening, !noteIsProblem else { return .absent }
+        guard model.spot == .tv, model.arrived == .tv, model.screen != nil, !model.bookOpen else { return .away }
+        return isPlaying ? .playing : .paused
+    }
+
+    private var ampShowsCode: Bool {
+        model.spot == .speaker && model.arrived == .speaker && (model.amp != nil || model.photos != nil)
+    }
+
+    private var hasTimeline: Bool {
+        guard case .saved = tv else { return false }
+        return !opening && !model.bookOpen && deck.duration > 0 && deck.error == nil
     }
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            // Wide movie bars while looking at the room; they open up when the camera reaches the TV.
-            let bar = model.spot == .room && model.arrived == .room ? max(0, (size.height - size.width / 2.1) / 2) : 0
             ZStack(alignment: .topLeading) {
                 if let photos = model.photos {
                     PhotoRoomCanvasView(model: model, photos: photos, tv: tv, playing: isPlaying, levels: levels,
@@ -160,7 +237,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
                                         setLevel: { knob, value in room.setLevel(knob.control, value) },
                                         tap: tapped, escape: { tapped(nil) })
                 } else {
-                    LivingRoomCanvasView(model: model, levels: levels, pulse: micLevel,
+                    LivingRoomCanvasView(model: model, coveredByVideo: model.videoExpanded, levels: levels, pulse: micLevel,
                                          setLevel: { knob, value in room.setLevel(knob.control, value) },
                                          tap: tapped, songBook: { model.openBook(.mine) }, escape: { tapped(nil) })
                 }
@@ -169,21 +246,31 @@ struct LivingRoomStage<Player: View, Book: View>: View {
                     .allowsHitTesting(false)
                 // The room goes dark behind a song that fills the window.
                 Color.black
-                    .opacity(fullScreen ? 1 : 0)
-                    .allowsHitTesting(false)
+                    .opacity(model.videoExpanded ? 1 : 0)
+                    .allowsHitTesting(model.videoExpanded)
                 screenOverlay(size: size)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: model.videoExpanded)
                 machineOverlay
-                VStack(spacing: 0) {
-                    Color.black.frame(height: bar)
-                    Spacer(minLength: 0)
-                    Color.black.frame(height: bar)
+                if hasTimeline, model.spot == .tv, model.arrived == .tv,
+                   !model.videoExpanded, let screen = model.screen {
+                    // The TV's lower bezel, between the lyrics and the physical keys.
+                    let bottom = model.machine?.minY ?? size.height
+                    TrackTransport(deck: deck)
+                        .id(deck.sourceURL)
+                        .frame(width: screen.width * 0.90)
+                        .position(x: screen.midX, y: (screen.maxY + bottom) / 2)
                 }
-                .frame(width: size.width, height: size.height)
-                .allowsHitTesting(false)
-                .animation(.easeInOut(duration: 1.4), value: bar)
-                menus(size: size)
-                    .opacity(menusShown ? 1 : 0)
-                    .allowsHitTesting(menusShown)
+                ampOverlay(size: size)
+                if !model.videoExpanded {
+                    menus(size: size)
+                    if !ampShowsCode {
+                        PairingBadge(room: room)
+                            .onHover { model.hoverCode($0) }
+                            .onDisappear { model.hoverCode(false) }
+                            .padding(.top, 60).padding(.trailing, 14)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
                 shortcuts
             }
             .frame(width: size.width, height: size.height)
@@ -193,21 +280,30 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         // Keys and screens look like hardware, so no blue focus rings.
         .focusEffectDisabled()
         .onAppear {
-            model.watchActivity()
             model.show(tv, playing: isPlaying)
             paintMachine()
+            paintAmp()
+        }
+        .onChange(of: AppLanguage.shared.chinese) {
+            paintMachine()
+            paintAmp()
         }
         .onChange(of: tv) {
             model.show(tv, playing: isPlaying)
             paintMachine()
         }
         .onChange(of: isPlaying) { model.show(tv, playing: isPlaying) }
-        .onChange(of: fullScreen) { _, full in
-            if full { NSCursor.setHiddenUntilMouseMoves(true) }
+        .onChange(of: videoMode, initial: true) { _, mode in model.updateVideo(mode) }
+        .onChange(of: model.videoExpanded) { _, expanded in
+            NSCursor.setHiddenUntilMouseMoves(expanded && model.stageView?.window?.isKeyWindow == true)
         }
         .onChange(of: deck.position) { model.video.follow(position: deck.position, playing: deck.isPlaying) }
         .onChange(of: deck.isPlaying) { model.video.follow(position: deck.position, playing: deck.isPlaying) }
-        .onDisappear { model.video.player.pause() }
+        .onDisappear {
+            model.updateVideo(.absent)
+            NSCursor.setHiddenUntilMouseMoves(false)
+            model.video.player.pause()
+        }
     }
 
     private var levels: [SpeakerKnob: Double] {
@@ -218,11 +314,15 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         room.status == .live && !room.muted ? room.peak : 0
     }
 
-    private var phoneMissing: Bool {
-        room.status == .waiting || room.status == .starting
-    }
-
     private func tapped(_ target: RoomSpot?) {
+        if model.videoExpanded {
+            model.revealTV()
+            if target == nil || target == .tv { return }
+        }
+        if target == nil && model.bookOpen {
+            model.bookOpen = false
+            return
+        }
         model.bookOpen = false
         if let target {
             if target != model.spot { model.go(target) }
@@ -245,14 +345,14 @@ struct LivingRoomStage<Player: View, Book: View>: View {
     @ViewBuilder
     private func screenOverlay(size: CGSize) -> some View {
         let visible = model.screen != nil
-        let rect = fullScreen ? Self.filling(size) : model.screen ?? model.lastScreen
+        let expanded = model.videoExpanded
+        let rect = expanded ? Self.filling(size) : model.screen ?? model.lastScreen
         let book = model.bookOpen && visible
         switch tv {
         case .off:
             if visible, !book {
                 onTube(rect) {
                     KTVStandby(size: rect.size, queued: room.songs.upcoming.count,
-                               pairingCode: phoneMissing ? pairingCode : nil,
                                openBook: { model.openBook(.mine) })
                 }
             }
@@ -262,19 +362,24 @@ struct LivingRoomStage<Player: View, Book: View>: View {
             player()
                 .frame(width: rect.width, height: rect.height)
                 .offset(x: rect.minX, y: rect.minY)
-                .opacity(fullScreen || visible && !book ? 1 : 0)
-                .allowsHitTesting(fullScreen || visible && !book && model.spot == .tv)
-            if visible, !fullScreen, !book {
+                .opacity(expanded || visible && !book ? 1 : 0)
+                .allowsHitTesting(expanded || visible && !book && model.spot == .tv)
+            if visible, !expanded, !book {
                 marks(rect)
             }
         case .saved:
-            // Full screen shows the video itself. On the TV, the 3D screen plays it through the film.
+            // The expanded player shows the video itself. The 3D TV plays it through the film.
             player()
                 .frame(width: rect.width, height: rect.height)
+                .overlay(alignment: .bottom) {
+                    if expanded {
+                        LyricsOverlay(store: lyrics, position: deck.position)
+                    }
+                }
                 .offset(x: rect.minX, y: rect.minY)
-                .opacity(fullScreen ? 1 : 0)
+                .opacity(expanded ? 1 : 0)
                 .allowsHitTesting(false)
-            if visible, !fullScreen, !book {
+            if visible, !expanded, !book {
                 ZStack(alignment: .bottom) {
                     Color.clear
                     LyricsOverlay(store: lyrics, position: deck.position)
@@ -291,9 +396,17 @@ struct LivingRoomStage<Player: View, Book: View>: View {
             }
         }
         if book {
-            onTube(rect) {
-                songBook(rect.size)
-            }
+            // Let the book extend past the bezel on small TVs so the song list stays readable.
+            let width = min(size.width - 180, (size.height - 124) * 16 / 9)
+            let bookSize = CGSize(width: width, height: width * 9 / 16)
+            Color.black.opacity(0.66)
+                .onTapGesture { model.bookOpen = false }
+            songBook(bookSize)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(KTV.gold.opacity(0.65)))
+                .shadow(color: .black.opacity(0.7), radius: 18)
+                .position(x: min(size.width / 2, size.width - 156 - width / 2), y: size.height / 2)
+                .transition(.opacity)
         }
     }
 
@@ -328,7 +441,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
     /// The song machine's front, live, laid exactly over the 3D machine while the camera is at the TV.
     @ViewBuilder
     private var machineOverlay: some View {
-        if let rect = model.machine, !fullScreen {
+        if let rect = model.machine, !model.videoExpanded, !model.bookOpen {
             let size = SongMachineFront.size
             front()
                 .disabled(opening)
@@ -354,45 +467,106 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         if let image = renderer.cgImage { model.scene.setMachineFace(image) }
     }
 
-    private func menus(size: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            VStack(spacing: 8) {
-                Spacer(minLength: 0)
-                if model.spot == .speaker && model.arrived == .speaker {
-                    knobReadout
-                        .padding(.bottom, 16)
-                }
-                if model.spot == .room && model.arrived == .room {
-                    // In the movie bar under the room: what can be clicked.
-                    Text("點電視或點歌機唱歌 · 點擴大機調麥克風 · 桌上有點歌本    Click the TV, the amp, or the song book")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color(red: 0.95, green: 0.88, blue: 0.7).opacity(0.75))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 14)
-                }
-            }
-            .frame(width: size.width, height: size.height)
+    private func paintAmp() {
+        guard model.photos == nil else { return }
+        let renderer = ImageRenderer(content: AmpFaceplate(room: room, pairingCode: nil, printing: true))
+        renderer.scale = 2
+        if let image = renderer.cgImage { model.scene.setAmpFace(image) }
+    }
 
-            if model.spot == .speaker && model.arrived == .speaker {
-                AmpFaceplate(room: room, pairingCode: pairingCode)
-                    .fixedSize()
-                    .scaleEffect(min(1, (size.height - 120) / 560), anchor: .topTrailing)
-                    .padding(.trailing, 18)
-                    .padding(.top, 18)
-                    .frame(width: size.width, height: size.height, alignment: .topTrailing)
+    @ViewBuilder private func ampOverlay(size: CGSize) -> some View {
+        if model.spot == .speaker, model.arrived == .speaker {
+            if let rect = model.amp {
+                AmpFaceplate(room: room, pairingCode: room.pairingCode)
+                    .scaleEffect(x: rect.width / AmpLayout.width, y: rect.height / AmpLayout.height,
+                                 anchor: .topLeading)
+                    .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+                    .offset(x: rect.minX, y: rect.minY)
                     .transition(.opacity)
+            } else if model.photos != nil {
+                AmpFaceplate(room: room, pairingCode: room.pairingCode, printing: true)
+                    .scaleEffect(min(size.width / AmpLayout.width, size.height / 640))
+                    .position(x: size.width / 2, y: size.height / 2)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: model.spot)
-        .animation(.easeInOut(duration: 0.25), value: model.arrived)
+    }
+
+    private func menus(size: CGSize) -> some View {
+        VStack {
+            HStack {
+                if model.spot != .room {
+                    viewButton(RoomSpot.room.title, icon: "chevron.left") { tapped(.room) }
+                    if model.spot == .tv, !model.bookOpen {
+                        viewButton(tr("點歌", "Songs"), icon: "music.note.list") { model.openBook(.mine) }
+                        viewButton(tr("配對與混音", "Pair & mix"), icon: "dial.medium") { tapped(.speaker) }
+                    }
+                }
+                Spacer()
+                if videoMode == .playing || videoMode == .paused {
+                    viewButton(tr("放大播放", "Expand video"), icon: "arrow.up.left.and.arrow.down.right") {
+                        model.expandVideo()
+                    }
+                    .help(tr("移動滑鼠即可回到電視", "Move the mouse to return to the TV"))
+                }
+                LanguageSwitch()
+            }
+            Spacer()
+            if hasTimeline, model.spot == .room, model.arrived == .room {
+                TrackTransport(deck: deck)
+                    .id(deck.sourceURL)
+                    .frame(maxWidth: min(840, size.width * 0.8))
+            }
+            if model.spot == .room {
+                HStack(spacing: 12) {
+                    roomButton(tr("點歌", "Pick a song"), icon: "music.note.list", primary: true) {
+                        model.openBook(.mine)
+                    }
+                    roomButton(RoomSpot.tv.title, icon: "tv") { tapped(.tv) }
+                    roomButton(tr("配對與混音", "Pair & mix"), icon: "dial.medium") { tapped(.speaker) }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: size.width, height: size.height)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.spot)
+    }
+
+    private func viewButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(KTVType.key(15))
+                .padding(.horizontal, 14).frame(height: 34)
+                .background(KTV.navy.opacity(0.91), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(KTV.gold.opacity(0.65)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func roomButton(_ title: String, icon: String, primary: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(KTVType.key(16))
+                .padding(.horizontal, 21).frame(height: 40)
+                .foregroundStyle(primary ? Color.black : Palette.ink)
+                .background(primary ? KTV.yellow : KTV.navy.opacity(0.92), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.75)))
+        }
+        .buttonStyle(.plain)
     }
 
     /// Keys that work from anywhere: ⌘F for the song book, ⌘1 to ⌘3 for the room, the TV and the amp.
     private var shortcuts: some View {
         ZStack {
-            Button("Song book") {
+            if model.videoExpanded {
+                Button(tr("回到電視", "Back to TV")) { model.revealTV() }
+                    .keyboardShortcut(.cancelAction)
+                if hasTimeline {
+                    Button(tr("播放或暫停", "Play or pause")) { deck.toggle() }
+                        .keyboardShortcut(.space, modifiers: [])
+                }
+            }
+            Button(tr("點歌", "Song book")) {
                 if model.bookOpen { model.bookOpen = false } else { model.openBook(.mine) }
             }
             .keyboardShortcut("f", modifiers: .command)
@@ -406,22 +580,6 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         .accessibilityHidden(true)
     }
 
-    private var knobReadout: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 16) {
-                ForEach(SpeakerKnob.allCases) { knob in
-                    let percent = Int((room.mixer.level(knob.control) * 100).rounded())
-                    VFDText(text: "\(knob.label) \(percent)", size: 14,
-                            color: model.turning == knob ? KTV.yellow : KTV.vfd)
-                }
-            }
-            VFDText(text: "轉動旋鈕：上下拖，或用滾輪  Drag or scroll a knob", size: 10, color: KTV.vfd.opacity(0.7))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(red: 0.01, green: 0.05, blue: 0.04).opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.black, lineWidth: 2))
-    }
 }
 
 /// The glass of an old TV tube over what the song machine draws: fine scan lines, darker corners, a soft glare.
@@ -462,6 +620,7 @@ struct PhotoRoomCanvasView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PhotoRoomCanvas {
         let view = PhotoRoomCanvas(photos: photos)
+        model.stageView = view
         view.onScreenRect = { [model] rect in model.screenMoved(rect) }
         return view
     }
@@ -492,6 +651,7 @@ struct PhotoRoomCanvasView: NSViewRepresentable {
 
 struct LivingRoomCanvasView: NSViewRepresentable {
     let model: LivingRoomModel
+    let coveredByVideo: Bool
     let levels: [SpeakerKnob: Double]
     let pulse: Double
     let setLevel: (SpeakerKnob, Double) -> Void
@@ -500,11 +660,14 @@ struct LivingRoomCanvasView: NSViewRepresentable {
     let escape: () -> Void
 
     func makeNSView(context: Context) -> FilmRoomView {
-        FilmRoomView(room: model.scene)
+        let view = FilmRoomView(room: model.scene)
+        model.stageView = view
+        return view
     }
 
     func updateNSView(_ view: FilmRoomView, context: Context) {
         let levels = levels
+        view.coveredByVideo = coveredByVideo
         view.level = { levels[$0] ?? 0 }
         view.onKnob = setLevel
         view.onTap = tap

@@ -216,7 +216,7 @@ final class VideoDownloader: ObservableObject {
             return
         }
         guard let ytdlp = Self.tool("yt-dlp"), Self.tool("ffmpeg") != nil else {
-            update(video) { $0.state = .failed("Saving uses yt-dlp and ffmpeg. Install them in Terminal with: \(Self.installCommand)") }
+            update(video) { $0.state = .failed(tr("儲存影片需要 yt-dlp 和 ffmpeg。請在終端機執行 \(Self.installCommand)", "Saving uses yt-dlp and ffmpeg. Install them in Terminal with: \(Self.installCommand)")) }
             return
         }
 
@@ -253,7 +253,7 @@ final class VideoDownloader: ObservableObject {
         do {
             try process.run()
         } catch {
-            update(video) { $0.state = .failed("yt-dlp could not start. Try the Terminal command instead.") }
+            update(video) { $0.state = .failed(tr("無法啟動 yt-dlp，請改用終端機指令。", "yt-dlp could not start. Try the Terminal command instead.")) }
             return
         }
         generation &+= 1
@@ -322,7 +322,7 @@ final class VideoDownloader: ObservableObject {
             onSaved?(run.video, file)
         } else {
             let reason = run.errors.last.map { " " + $0 } ?? ""
-            update(run.video) { $0.state = .failed("The download didn’t finish." + reason) }
+            update(run.video) { $0.state = .failed(tr("下載未完成。", "The download didn’t finish.") + reason) }
         }
         startNext()
     }

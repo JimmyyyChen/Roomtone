@@ -81,7 +81,7 @@ struct CordedMicView: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: 12)
             Button(action: flip) {
-                Label("遙控器 REMOTE", systemImage: "arrow.triangle.2.circlepath")
+                Label(tr("遙控器", "Remote"), systemImage: "arrow.triangle.2.circlepath")
                     .font(.system(size: 12, weight: .bold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -90,7 +90,7 @@ struct CordedMicView: View {
                     .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Back to the remote")
+            .accessibilityLabel(tr("回到遙控器", "Back to the remote"))
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
@@ -98,21 +98,24 @@ struct CordedMicView: View {
 
     private var status: String {
         switch client.state {
-        case .live: client.mixer?.muted == true ? "MIC ON · MAC MUTED" : "MIC ON  麥克風開"
-        case .ready: client.permissionPending ? "TURNING ON…" : "MIC OFF  麥克風關"
-        case .searching, .connecting: "FINDING ROOM…"
-        case .idle, .issue: "NOT CONNECTED  未連線"
+        case .live: client.mixer?.muted == true ? tr("收音中 · Mac 已靜音", "MIC ON · MAC MUTED") : tr("收音中", "Mic on")
+        case .ready: client.permissionPending ? tr("正在開啟…", "TURNING ON…") : tr("麥克風已關閉", "Mic off")
+        case .searching, .connecting: tr("正在連線…", "FINDING ROOM…")
+        case .idle, .issue: tr("未連線", "Not connected")
         }
     }
 
     private var detail: String? {
         switch client.state {
         case .live:
+            if client.mixer?.muted == true {
+                return tr("回到遙控器按「解除靜音」讓 Mac 播放人聲。", "Tap Unmute on the remote to hear your voice on the Mac.")
+            }
             if let song = client.songs?.current { return "▶ " + song.track.name }
-            return "Sing! Slide the switch down to mute."
-        case .ready: return "Slide the switch up to sing.  往上推開麥克風"
-        case .searching, .connecting: return "Keep Roomtone open on the Mac."
-        case .idle: return "Flip to the remote to join a room."
+            return tr("點開關或往下滑即可關閉麥克風。", "Tap the switch or slide down to mute.")
+        case .ready: return tr("點開關或往上滑即可開始唱。", "Tap the switch or slide up to sing.")
+        case .searching, .connecting: return tr("請保持 Mac 上的 Roomtone 開啟。", "Keep Roomtone open on the Mac.")
+        case .idle: return tr("回到遙控器以連接 Mac。", "Flip to the remote to join a room.")
         case .issue(let message): return message
         }
     }
@@ -160,9 +163,9 @@ struct CordedMicView: View {
         let y = min(max(base + drag, -travel / 2), travel / 2)
         return HStack(spacing: 7) {
             VStack(spacing: 0) {
-                Text("ON").foregroundStyle(on ? MicColor.amber : Color(white: 0.55))
+                Text(tr("開", "ON")).foregroundStyle(on ? MicColor.amber : Color(white: 0.55))
                 Spacer()
-                Text("OFF").foregroundStyle(on ? Color(white: 0.55) : Color(white: 0.85))
+                Text(tr("關", "OFF")).foregroundStyle(on ? Color(white: 0.55) : Color(white: 0.85))
             }
             .font(.system(size: 8, weight: .heavy).width(.condensed))
             .frame(height: 56)
@@ -187,6 +190,7 @@ struct CordedMicView: View {
                 .frame(width: 6, height: 6)
                 .shadow(color: client.state == .live ? MicColor.led : .clear, radius: 4)
         }
+        .frame(minWidth: 68, minHeight: 84)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -200,8 +204,8 @@ struct CordedMicView: View {
         )
         .animation(.spring(response: 0.18, dampingFraction: 0.8), value: on)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Microphone switch")
-        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityLabel(tr("麥克風開關", "Microphone switch"))
+        .accessibilityValue(on ? tr("開", "On") : tr("關", "Off"))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { set(!on) }
     }
@@ -209,7 +213,7 @@ struct CordedMicView: View {
     private func set(_ wantOn: Bool) {
         guard wantOn != on else { return }
         guard paired else {
-            show("Join a room first: flip to the remote.  請先連線")
+            show(tr("請先回到遙控器連線。", "Go to the remote to pair first."))
             return
         }
         KeyFeel.switchClick()
@@ -244,8 +248,7 @@ private struct MeshBall: View {
 
     var body: some View {
         let lightX = 0.32 + tilt.x * 0.18, lightY = 0.38 + tilt.y * 0.14
-        return
-        Canvas { context, size in
+        return Canvas { context, size in
             let d = min(size.width, size.height)
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let radius = d / 2

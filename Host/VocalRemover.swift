@@ -263,11 +263,11 @@ final class VocalRemover: ObservableObject {
         waiting.removeAll { $0 == job }
         guard let model = job.version.models.first,
               let output = Self.songFolder(for: job.source)?.appending(path: model, directoryHint: .isDirectory) else {
-            fail(job, "Roomtone couldn’t read that file.")
+            fail(job, tr("無法讀取這個檔案。", "Roomtone couldn’t read that file."))
             return
         }
         guard Self.isInstalled else {
-            fail(job, "The vocal remover isn’t set up on this Mac. Run Tools/setup_vocal_remover.sh, then try again.")
+            fail(job, tr("尚未設定去人聲功能，請執行 Tools/setup_vocal_remover.sh 後再試一次。", "The vocal remover isn’t set up on this Mac. Run Tools/setup_vocal_remover.sh, then try again."))
             return
         }
         Self.removeLeftovers()
@@ -307,7 +307,7 @@ final class VocalRemover: ObservableObject {
         do {
             try process.run()
         } catch {
-            fail(job, "The vocal remover could not start. Run Tools/setup_vocal_remover.sh again.")
+            fail(job, tr("無法啟動去人聲功能，請再執行一次 Tools/setup_vocal_remover.sh。", "The vocal remover could not start. Run Tools/setup_vocal_remover.sh again."))
             return
         }
         let songSeconds = (try? AVAudioFile(forReading: job.source))

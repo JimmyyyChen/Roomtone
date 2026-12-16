@@ -57,7 +57,7 @@ final class MicClient: ObservableObject {
     func join(_ code: String) {
         reset()
         guard let ticket = RoomTicket(code: code) else {
-            state = .issue("That pairing code is invalid. Scan the QR code on the Mac.")
+            state = .issue(tr("配對碼無效，請重新掃描 Mac 上的 QR Code。", "That pairing code is invalid. Scan the QR code on the Mac."))
             return
         }
         self.ticket = ticket
@@ -83,7 +83,7 @@ final class MicClient: ObservableObject {
                 if case .failed(let error) = browserState { self.fail(error.localizedDescription) }
                 // kDNSServiceErr_PolicyDenied. Bonjour reports this when Local Network access is off.
                 if case .waiting(.dns(-65570)) = browserState {
-                    self.fail("Allow Local Network access in Settings, then try again.")
+                    self.fail(tr("請在「設定」中允許取用區域網路後再試一次。", "Allow Local Network access in Settings, then try again."))
                 }
             }
         }
@@ -92,7 +92,7 @@ final class MicClient: ObservableObject {
         let attempt = self.attempt
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.attempt == attempt else { return }
-            self.fail("Mac room unavailable. Open Roomtone on the Mac and check that both devices use the same Wi‑Fi.")
+            self.fail(tr("找不到 Mac。請確認 Roomtone 已開啟，且兩台裝置在同一個 Wi-Fi。", "Mac room unavailable. Open Roomtone on the Mac and check that both devices use the same Wi‑Fi."))
         }
         self.timeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: timeout)
@@ -120,7 +120,7 @@ final class MicClient: ObservableObject {
             permissionPending = false
             guard state == .ready else { return }
             guard granted else {
-                fail("Allow microphone access in Settings, then join the room again.")
+                fail(tr("請在「設定」中允許取用麥克風，然後重新連線。", "Allow microphone access in Settings, then join the room again."))
                 return
             }
             do {
@@ -222,7 +222,7 @@ final class MicClient: ObservableObject {
                         self.timeout = nil
                         if self.state == .connecting { self.state = .ready }
                     case .busy:
-                        self.fail("Another iPhone has the mic. Disconnect it from the Mac and try again.")
+                        self.fail(tr("已有另一支 iPhone 連線。請先在 Mac 上中斷連線。", "Another iPhone has the mic. Disconnect it from the Mac and try again."))
                         return
                     case .mixerSnapshot:
                         if let snapshot = packet.snapshot {
@@ -257,7 +257,7 @@ final class MicClient: ObservableObject {
     private func sendHeartbeat() {
         guard let ticket, let connection else { return }
         if state != .connecting, ProcessInfo.processInfo.systemUptime - lastWelcome > 3 {
-            fail("The Mac lost its connection. Scan the room code to reconnect.")
+            fail(tr("與 Mac 的連線已中斷，請重新掃描配對碼。", "The Mac lost its connection. Scan the room code to reconnect."))
             return
         }
         if let data = RoomPacket(state == .connecting ? .hello : .heartbeat, session: session).seal(with: ticket.key) {
