@@ -1,7 +1,35 @@
 import AVFAudio
 import Foundation
 import Network
+import Security
 import SwiftUI
+
+/// The last room this phone joined, kept in the Keychain, so it finds the room again after a lock or a relaunch.
+enum RoomMemory {
+    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                              kSecAttrService as String: "app.roomtone.karaoke.mic.room",
+                                              kSecAttrAccount as String: "last-room"]
+
+    static var code: String? {
+        var query = item
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ code: String) {
+        guard code != self.code else { return }
+        forget()
+        var add = item
+        add[kSecValueData as String] = Data(code.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func forget() { SecItemDelete(item as CFDictionary) }
+}
 
 @MainActor
 final class MicClient: ObservableObject {
@@ -12,6 +40,9 @@ final class MicClient: ObservableObject {
     @Published private(set) var state = State.idle
     @Published private(set) var meter: Double = 0
     @Published private(set) var permissionPending = false
+    /// Finding the last room again by itself, after a lock, a relaunch or a dropped connection.
+    @Published private(set) var reconnecting = false
+    private var busyRetries = 0
     @Published private(set) var mixer: MixerLevels?
     @Published private(set) var songs: KaraokeQueue?
     @Published private(set) var songEditPending = false
@@ -67,7 +98,33 @@ final class MicClient: ObservableObject {
     }
 
     func join(_ code: String) {
+        busyRetries = 0
+        join(code, again: false)
+    }
+
+    /// Picks the last room up again: when the app opens and when it comes back to the front.
+    func resume() {
+        switch state {
+        case .idle, .issue:
+            if let code = RoomMemory.code {
+                busyRetries = 0
+                join(code, again: true)
+            }
+        default: break
+        }
+    }
+
+    /// Going to the background: let the room go now, so the Mac frees the mic; `resume` finds it again.
+    func suspend() {
+        switch state {
+        case .idle, .issue: break
+        default: leave(forget: false)
+        }
+    }
+
+    private func join(_ code: String, again: Bool) {
         reset()
+        reconnecting = again
         guard let ticket = RoomTicket(code: code) else {
             state = .issue(tr("配對碼無效，請重新掃描 Mac 上的 QR Code。", "That pairing code is invalid. Scan the QR code on the Mac."))
             return
@@ -104,7 +161,10 @@ final class MicClient: ObservableObject {
         let attempt = self.attempt
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.attempt == attempt else { return }
-            self.fail(tr("找不到 Mac。請確認 Roomtone 已開啟，且兩台裝置在同一個 Wi-Fi。", "Mac room unavailable. Open Roomtone on the Mac and check that both devices use the same Wi‑Fi."))
+            self.fail(again
+                ? tr("找不到上次的包廂。請確認 Mac 上的 Roomtone 已開啟、兩台裝置在同一個 Wi-Fi，或重新掃描。",
+                     "Couldn’t find your last room. Check that Roomtone is open on the Mac and both are on the same Wi‑Fi, or scan again.")
+                : tr("找不到 Mac。請確認 Roomtone 已開啟，且兩台裝置在同一個 Wi-Fi。", "Mac room unavailable. Open Roomtone on the Mac and check that both devices use the same Wi‑Fi."))
         }
         self.timeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: timeout)
@@ -196,7 +256,9 @@ final class MicClient: ObservableObject {
         if wasLive { state = .ready }
     }
 
-    func leave() {
+    /// Leaves the room. Unless the phone is only going to the background, it also forgets the room.
+    func leave(forget: Bool = true) {
+        if forget { RoomMemory.forget() }
         if let connection, let ticket,
            let data = RoomPacket(.leave, session: session).seal(with: ticket.key) {
             connection.send(content: data, completion: .contentProcessed { _ in connection.cancel() })
@@ -292,8 +354,25 @@ final class MicClient: ObservableObject {
                         self.lastWelcome = ProcessInfo.processInfo.systemUptime
                         self.timeout?.cancel()
                         self.timeout = nil
-                        if self.state == .connecting { self.state = .ready }
+                        if self.state == .connecting {
+                            self.state = .ready
+                            self.reconnecting = false
+                            self.busyRetries = 0
+                            RoomMemory.save(ticket.code)
+                        }
                     case .busy:
+                        // Just back from the background, the Mac may still hold this phone's last visit for a moment.
+                        if self.reconnecting, self.busyRetries < 4, let code = RoomMemory.code {
+                            self.busyRetries += 1
+                            self.reset()
+                            self.reconnecting = true
+                            self.state = .searching
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                                guard let self, self.state == .searching, self.connection == nil, self.browser == nil else { return }
+                                self.join(code, again: true)
+                            }
+                            return
+                        }
                         self.fail(tr("已有另一支 iPhone 連線。請先在 Mac 上中斷連線。", "Another iPhone has the mic. Disconnect it from the Mac and try again."))
                         return
                     case .mixerSnapshot:
@@ -357,7 +436,12 @@ final class MicClient: ObservableObject {
     private func sendHeartbeat() {
         guard let ticket, let connection else { return }
         if state != .connecting, ProcessInfo.processInfo.systemUptime - lastWelcome > 3 {
-            fail(tr("與 Mac 的連線已中斷，請重新掃描配對碼。", "The Mac lost its connection. Scan the room code to reconnect."))
+            // Try the same room again before asking for the code.
+            if !reconnecting, let code = RoomMemory.code {
+                join(code, again: true)
+            } else {
+                fail(tr("與 Mac 的連線已中斷，請重新掃描配對碼。", "The Mac lost its connection. Scan the room code to reconnect."))
+            }
             return
         }
         if let data = RoomPacket(state == .connecting ? .hello : .heartbeat, session: session).seal(with: ticket.key) {
@@ -408,6 +492,7 @@ final class MicClient: ObservableObject {
 
     private func fail(_ message: String) {
         reset()
+        reconnecting = false
         state = .issue(message)
     }
 

@@ -143,6 +143,8 @@ final class RemoteModel: ObservableObject {
     enum Flash: Equatable {
         case level(MixerControl, Double)
         case text(String, String?)
+        /// Something that can't be done right now, and why. Nothing was sent to the Mac.
+        case hint(String, String?)
     }
 
     @Published var mode = Mode.search {
@@ -224,6 +226,15 @@ final class RemoteModel: ObservableObject {
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 1.2)) { self?.lit = false }
         }
+    }
+
+    /// What a key is for, the first few times it's pressed, then never again.
+    func teach(_ key: String, _ title: String, _ detail: String) {
+        let defaultsKey = "RemoteHint." + key
+        let seen = UserDefaults.standard.integer(forKey: defaultsKey)
+        guard seen < 3 else { return }
+        UserDefaults.standard.set(seen + 1, forKey: defaultsKey)
+        show(.text(title, detail), seconds: 2.6)
     }
 
     func show(_ flash: Flash, seconds: Double = 1.8) {

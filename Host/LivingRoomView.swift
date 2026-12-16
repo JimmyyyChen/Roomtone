@@ -361,9 +361,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 ampOverlay(size: size)
                 if !model.videoExpanded {
                     menus(size: size)
-                    if model.spot == model.arrived, !model.joinOpen, let stand = model.joinStandRect {
-                        joinStandTarget(stand)
-                    }
                     if model.spot == .room, model.arrived == .room, let lightSwitch = model.partySwitchRect {
                         partySwitchTarget(lightSwitch)
                     }
@@ -742,21 +739,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         }
     }
 
-    private func joinStandTarget(_ rect: CGRect) -> some View {
-        Button { model.joinOpen = true } label: {
-            Color.clear
-                .frame(width: rect.width, height: rect.height)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .position(x: rect.midX, y: rect.midY)
-        .pointerStyle(.link)
-        .accessibilityLabel(tr("加入包廂 QR Code", "Join room QR code"))
-        .help(tr("按一下放大 QR Code（⌘J）", "Click to enlarge the QR code (⌘J)"))
-        .onHover { model.hoveringJoinCode = $0 }
-        .onDisappear { model.hoveringJoinCode = false }
-    }
-
     private func partySwitchTarget(_ rect: CGRect) -> some View {
         Button { model.colorfulLights.toggle() } label: {
             Color.clear
@@ -793,70 +775,84 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         .accessibilityLabel(tr("加入包廂", "Join room"))
     }
 
-    /// The video controls occupy its edges, with transport first and tuning on demand.
+    /// Over the full-screen video: one see-through bar at the bottom, in the TV's own on-screen style.
+    /// The transport sits on top; every key is in one row below it. Queue and playback settings open above the bar.
     private var expandedControls: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                viewButton(tr("回到電視", "Back to TV"), icon: "arrow.down.right.and.arrow.up.left") {
-                    model.revealTV()
-                }
-                .help(tr("或按 Esc", "Or press Esc"))
-                Spacer()
-                if !compactCodeShown { joinButton }
-            }
-            if queueOpen {
-                fullScreenQueue.frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity)
-            } else if playbackSettingsOpen {
-                playbackSettings.frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity)
-            }
+        VStack(spacing: 10) {
             Spacer(minLength: 0)
+            if queueOpen {
+                fullScreenQueue.transition(.opacity)
+            } else if playbackSettingsOpen {
+                playbackSettings.transition(.opacity)
+            }
             VStack(spacing: 8) {
                 if hasTimeline {
-                    TrackTransport(deck: deck, prominent: true).id(deck.sourceURL)
+                    TrackTransport(deck: deck, prominent: true, glass: true).id(deck.sourceURL)
                 }
                 HStack(spacing: 8) {
-                    viewButton(tr("待播 \(room.songs.upcoming.count)", "Queue \(room.songs.upcoming.count)"),
-                               icon: "list.bullet", lit: queueOpen) {
+                    osdKey(tr("回到電視", "Back to TV"), icon: "arrow.down.right.and.arrow.up.left") { model.revealTV() }
+                        .help(tr("或按 Esc", "Or press Esc"))
+                    osdKey(tr("待播 \(room.songs.upcoming.count)", "Queue \(room.songs.upcoming.count)"),
+                           icon: "list.bullet", lit: queueOpen) {
                         playbackSettingsOpen = false
                         queueOpen.toggle()
                     }
                     if let next = room.songs.upcoming.first {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(tr("下一首", "UP NEXT"))
-                                .font(KTVType.key(10)).foregroundStyle(KTV.vfd)
+                                .font(KTVType.key(10)).foregroundStyle(KTV.osdGreen)
                             Text(room.songTitle(next) ?? "")
                                 .font(KTVType.key(13)).lineLimit(1)
                         }
+                        .shadow(color: .black, radius: 0, x: 1, y: 1)
                         .layoutPriority(1)
-                        viewButton(tr("切歌", "Skip"), icon: "forward.end.fill") { room.advanceSong(expected: next.id) }
+                        osdKey(tr("切歌", "Skip"), icon: "forward.end.fill") { room.advanceSong(expected: next.id) }
                             .accessibilityHint(room.songTitle(next) ?? "")
                     } else {
                         Text(tr("待播清單是空的", "Queue is empty"))
-                            .font(KTVType.key(12)).foregroundStyle(Palette.ink.opacity(0.72))
+                            .font(KTVType.key(12))
+                            .shadow(color: .black, radius: 0, x: 1, y: 1)
+                            .opacity(0.8)
                     }
                     Spacer(minLength: 6)
                     if hasTimeline || !lyrics.tracks.isEmpty {
-                        viewButton(tr("播放設定", "Playback settings"), icon: "slider.horizontal.3", lit: playbackSettingsOpen) {
+                        osdKey(tr("播放設定", "Playback settings"), icon: "slider.horizontal.3", lit: playbackSettingsOpen) {
                             queueOpen = false
                             playbackSettingsOpen.toggle()
+                        }
+                    }
+                    if !compactCodeShown {
+                        osdKey(tr("加入包廂", "Join room"), icon: "qrcode", lit: model.joinOpen) {
+                            model.joinOpen.toggle()
+                            if model.joinOpen { model.showControls() }
                         }
                     }
                 }
             }
             .padding(8)
-            .frame(maxWidth: 820)
-            .foregroundStyle(Palette.ink)
-            .background { consolePlate }
+            .frame(maxWidth: 900)
+            .foregroundStyle(.white)
+            .background { osdPlate }
             .onHover { dockHovered = $0 }
-            // Back to the sofa, centered at the bottom under the transport.
-            viewButton(tr("回客廳", "Back to room"), icon: "sofa") { model.stayInRoom() }
-                .onHover { dockHovered = $0 }
         }
         .padding(18)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: queueOpen)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: playbackSettingsOpen)
+    }
+
+    /// A key on the TV's on-screen menu, the same as the song book's.
+    private func osdKey(_ title: String, icon: String?, lit: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if let icon { Label(title, systemImage: icon) } else { Text(title) }
+        }
+        .buttonStyle(KTVScreenButton(lit: lit, size: 14))
+    }
+
+    /// What the full-screen controls sit on: dark glass with a thin gold edge, so the video shows through.
+    private var osdPlate: some View {
+        RoundedRectangle(cornerRadius: 9)
+            .fill(Color(red: 0.02, green: 0.06, blue: 0.07).opacity(0.45))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(KTV.gold.opacity(0.45)))
     }
 
     private var consolePlate: some View {
@@ -870,32 +866,32 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if hasTimeline {
                 HStack(spacing: 8) {
-                    viewButton(tr("降 ♭", "Key −"), icon: nil) { deck.setKey(deck.semitones - 1) }
+                    osdKey(tr("降 ♭", "Key −"), icon: nil) { deck.setKey(deck.semitones - 1) }
                         .disabled(deck.semitones == LocalTrackDeck.keyRange.lowerBound)
                     VFDText(text: deck.semitones == 0 ? tr("原調", "Key 0") : String(format: "%+d", deck.semitones), size: 14)
                         .frame(minWidth: 46)
-                    viewButton(tr("升 ♯", "Key +"), icon: nil) { deck.setKey(deck.semitones + 1) }
+                    osdKey(tr("升 ♯", "Key +"), icon: nil) { deck.setKey(deck.semitones + 1) }
                         .disabled(deck.semitones == LocalTrackDeck.keyRange.upperBound)
                     let instrumental = deck.version != .original || deck.wantedVersion != nil
-                    viewButton(instrumental ? tr("伴唱", "Karaoke") : tr("原唱", "Vocals"), icon: "music.mic",
+                    osdKey(instrumental ? tr("伴唱", "Karaoke") : tr("原唱", "Vocals"), icon: "music.mic",
                                lit: instrumental) { room.perform(.control(.vocals)) }
                         .disabled(deck.sourceURL == nil)
                 }
             }
             if !lyrics.tracks.isEmpty {
                 HStack(spacing: 8) {
-                    viewButton(tr("歌詞", "Lyrics"), icon: "captions.bubble", lit: lyrics.shown) { lyrics.shown.toggle() }
-                    viewButton("A−", icon: nil) { lyrics.resize(-1) }
+                    osdKey(tr("歌詞", "Lyrics"), icon: "captions.bubble", lit: lyrics.shown) { lyrics.shown.toggle() }
+                    osdKey("A−", icon: nil) { lyrics.resize(-1) }
                         .disabled(lyrics.size <= LyricsStore.sizeRange.lowerBound)
                         .accessibilityLabel(tr("縮小歌詞", "Smaller lyrics"))
-                    viewButton("A+", icon: nil) { lyrics.resize(1) }
+                    osdKey("A+", icon: nil) { lyrics.resize(1) }
                         .disabled(lyrics.size >= LyricsStore.sizeRange.upperBound)
                         .accessibilityLabel(tr("放大歌詞", "Larger lyrics"))
                 }
             }
         }
         .padding(8)
-        .background { consolePlate }
+        .background { osdPlate }
     }
 
     /// Up next over the big video: 插播 moves a song to the front, 刪除 takes it out.
@@ -946,10 +942,11 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 .frame(maxHeight: 230)
             }
         }
-        .foregroundStyle(Palette.ink)
+        .foregroundStyle(.white)
+        .shadow(color: .black, radius: 0, x: 1, y: 1)
         .frame(width: 460)
-        .background(KTV.navy.opacity(0.93), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.65)))
+        .background(Color(red: 0.02, green: 0.06, blue: 0.07).opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.5)))
     }
 
     /// What the phone's remote just did, in an old TV's green on-screen text: on the TV's screen, over the big video,

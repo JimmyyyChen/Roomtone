@@ -271,18 +271,21 @@ private struct StageView: View {
         case .keyUp: if saved { deck.setKey(deck.semitones + 1) }
         case .keyReset: if saved { deck.setKey(0) }
         case .vocals:
-            // A backing track, a YouTube stream, or a Mac without the vocal remover: nothing to switch. The TV says why.
-            // While it's being made, pressing again only says how long is left; it still switches by itself.
+            // It switches only between two versions that are both there. Otherwise nothing changes and the TV says why:
+            // a backing track, a stream, karaoke not made yet (or still being made), or no vocal remover on this Mac.
             let before = playerState
-            guard saved, let source = deck.sourceURL, ![.backing, .youtube, .unavailable, .making, .none].contains(before.vocals) else {
+            guard saved, let source = deck.sourceURL, [.vocals, .karaoke].contains(before.vocals) else {
                 return announceVocals(before)
             }
             defer { announceVocals(before) }
             let instrumental = deck.version != .original || deck.wantedVersion != nil
             deck.chooseVersion(instrumental ? .original : LocalTrackDeck.wantsBest(for: source) ? .roformer : .demucs)
-        case .lyrics: lyrics.shown.toggle()
-        case .lyricsBigger: lyrics.resize(1)
-        case .lyricsSmaller: lyrics.resize(-1)
+        case .lyrics, .lyricsBigger, .lyricsSmaller:
+            // No lyrics: nothing to switch, only say so.
+            guard !lyrics.tracks.isEmpty else {
+                return room.announce(tr("這首沒有歌詞", "NO LYRICS FOR THIS SONG"))
+            }
+            if control == .lyrics { lyrics.shown.toggle() } else { lyrics.resize(control == .lyricsBigger ? 1 : -1) }
         case .bigVideo:
             if model.videoExpanded {
                 model.revealTV()

@@ -336,6 +336,8 @@ final class LocalTrackDeck: ObservableObject {
 struct TrackTransport: View {
     @ObservedObject var deck: LocalTrackDeck
     var prominent = false
+    /// See-through, for over the full-screen video.
+    var glass = false
     @GestureState private var preview: Double?
     @State private var hovering = false
 
@@ -367,9 +369,9 @@ struct TrackTransport: View {
         .padding(.leading, 8)
         .padding(.trailing, 16)
         .frame(height: Self.height)
-        .background(Color(red: 0.025, green: 0.065, blue: 0.065).opacity(0.82), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(0.48)).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.55), radius: 4, y: 2)
+        .background(Color(red: 0.025, green: 0.065, blue: 0.065).opacity(glass ? 0.3 : 0.82), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(KTV.gold.opacity(glass ? 0.3 : 0.48)).allowsHitTesting(false))
+        .shadow(color: .black.opacity(glass ? 0 : 0.55), radius: 4, y: 2)
     }
 
     private var timeline: some View {

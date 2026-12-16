@@ -110,6 +110,8 @@ final class LivingRoomScene: NSObject {
     private let machineFace = SCNNode()
     private let machineMaterial = SCNMaterial()
     private static let joinStandSize = SIMD2<Float>(0.25, 0.3125)
+    private let joinStand = SCNNode()
+    private let joinStandFace = SCNNode()
     private let tvJoinStand = SCNNode()
     private let tvJoinStandFace = SCNNode()
     private let joinStandPaper = SCNMaterial()
@@ -276,10 +278,12 @@ final class LivingRoomScene: NSObject {
             let aspect = Float(max(0.5, (viewSize.width - 320) / max(1, viewSize.height)))
             let top = Self.screenCenter.y + Self.screenSize.y / 2 + 0.06
             let bottom = Self.machineCenter.y - Self.machineSize.y / 2 - 0.045
-            let height = max(top - bottom, Self.screenSize.x / aspect)
+            // Wide enough for the photo on the left and the QR stand on the right, whatever the window's shape.
+            let fullAspect = Float(max(0.5, viewSize.width / max(1, viewSize.height)))
+            let height = max(top - bottom, Self.screenSize.x / aspect, 1.6 / fullAspect)
             let distance = height / (2 * tan(Self.fieldOfView / 2 * .pi / 180))
-            // Keep the TV square and leave room beside the bezel for the stand.
-            let center = SIMD3<Float>(Self.screenCenter.x + 0.12, (top + bottom) / 2, Self.screenCenter.z)
+            // Centered on the TV, with the photo and the stand balanced on either side.
+            let center = SIMD3<Float>(Self.screenCenter.x, (top + bottom) / 2, Self.screenCenter.z)
             return ([center.x, center.y, center.z + distance], center, Self.screenCenter, 5.6)
         case .speaker:
             let amp = Self.ampCenter
@@ -542,8 +546,9 @@ final class LivingRoomScene: NSObject {
         }
         let stand: CGRect?
         switch arrival {
-        // One stand, on the cabinet beside the TV, seen from the room and from the TV alike.
-        case .room, .tv: stand = project(tvJoinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
+        // Two stands: a big one on the coffee table for the sofa, a small one right of the TV for up close.
+        case .room: stand = project(joinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
+        case .tv: stand = project(tvJoinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
         default: stand = nil
         }
         if lastJoinStandRect != .some(stand) {
@@ -1017,7 +1022,8 @@ final class LivingRoomScene: NSObject {
              [0.779, 0.474, -2.375], [0.791, 0.470, -2.436]],
         ]
         add(wireBundle(cables, radius: 0.0026, material: rubber))
-        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.66, 0.47, -2.255), yaw: -0.22)
+        // Right of the TV, behind the mics, a little smaller than the one on the table. The photo balances it on the left.
+        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.49, 0.47, -2.36), yaw: -0.25, scale: 0.8)
     }
 
     private func mic(at p: (Double, Double, Double), turn: Double) {
@@ -1099,17 +1105,17 @@ final class LivingRoomScene: NSObject {
         tv.addChildNode(at(sphere(0.004, glow(NSColor(red: 1, green: 0.2, blue: 0.1, alpha: 1), 1.5)), (x + outerW / 2 - 0.05, stripY - 0.005, f + 0.001)))
         add(tv)
 
-        // Stuff on top of the cabinet beside the TV: a photo and a stack of discs.
+        // Stuff on top of the cabinet left of the TV: a photo and a stack of discs. The small QR stand is on the right.
         let photo = SCNNode()
         let frame = box(0.19, 0.14, 0.015, surface("wood", repeats: (1, 1), tint: NSColor(white: 0.6, alpha: 1), lacquer: 0.5))
         photo.addChildNode(frame)
         photo.addChildNode(at(plane(0.165, 0.11, matte(RoomTextures.photo(), rough: 0.3)), (0, 0, 0.0076)))
-        photo.eulerAngles = SCNVector3(-0.18, -0.25, 0)
-        add(photo, at: (0.44, 0.47 + 0.068, -2.33))
+        photo.eulerAngles = SCNVector3(-0.18, 0.25, 0)
+        add(photo, at: (-0.78, 0.47 + 0.068, -2.33))
         for i in 0..<4 {
             let disc = box(0.14, 0.01, 0.125, matte(NSColor(white: i % 2 == 0 ? 0.08 : 0.75, alpha: 1), rough: 0.3))
             disc.eulerAngles.y = CGFloat(Double(i) * 0.07 - 0.1)
-            add(disc, at: (-0.82, 0.475 + Double(i) * 0.0105, -2.2))
+            add(disc, at: (-0.99, 0.475 + Double(i) * 0.0105, -2.2))
         }
     }
 
@@ -1321,6 +1327,7 @@ final class LivingRoomScene: NSObject {
 
         let top = 0.41
         let x0 = -0.2, z0 = 0.3
+        buildJoinStand(joinStand, face: joinStandFace, at: (x0 - 0.20, top, z0 - 0.24), yaw: 0.40)
         buildTeaTray(at: (x0 + 0.02, top, z0 - 0.10))
         buildSongBook(at: (x0 - 0.18, top, z0 + 0.065))
         buildTableRemote(at: (x0 + 0.03, top, z0 + 0.09))
@@ -1529,7 +1536,8 @@ final class LivingRoomScene: NSObject {
         return SCNNode(geometry: geometry)
     }
 
-    private func buildJoinStand(_ stand: SCNNode, face: SCNNode, at center: (Double, Double, Double), yaw: Double) {
+    private func buildJoinStand(_ stand: SCNNode, face: SCNNode, at center: (Double, Double, Double), yaw: Double,
+                                scale: Double = 1) {
         let acrylic = matte(NSColor(red: 0.48, green: 0.75, blue: 0.71, alpha: 1), rough: 0.16)
         acrylic.transparency = 0.68
         acrylic.clearCoat.contents = 1.0
@@ -1547,6 +1555,7 @@ final class LivingRoomScene: NSObject {
         face.position.z = 0.0065
         upright.addChildNode(face)
         stand.addChildNode(at(upright, (0, h / 2 + 0.021, -0.014), euler: (-0.17, 0, 0)))
+        stand.scale = SCNVector3(scale, scale, scale)
         add(stand, at: center, euler: (0, yaw, 0))
     }
 

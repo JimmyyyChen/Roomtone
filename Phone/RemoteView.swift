@@ -88,69 +88,192 @@ struct RemoteView: View {
         }
     }
 
+    /// Before pairing, the phone is the same remote: the metal plate and green screen say how to pair,
+    /// and one big key opens the camera. The code can also be typed on the screen.
     private var pairing: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack {
-                    Text("Roomtone").font(.system(size: 29, weight: .semibold, design: .serif)).italic()
-                    Spacer()
-                    LanguageSwitch()
-                }
-                Rooftops()
-                    .aspectRatio(1.48, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.26)))
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(tr("連接 Mac", "Pair with your Mac"))
-                        .font(KTVType.heading(28))
-                    Text(tr("請連上與 Mac 相同的 Wi-Fi，再掃描 Roomtone 畫面上的 QR Code。播放 MV 時，移動滑鼠即可顯示。",
-                            "Join the same Wi-Fi as your Mac and scan the code in Roomtone. If a video fills the screen, move the mouse to show the code."))
-                        .foregroundStyle(RemoteColor.print)
-                        .lineSpacing(3)
-                }
-                if client.state == .connecting || client.state == .searching {
-                    HStack {
-                        ProgressView()
-                        Text(tr("正在連線…", "Connecting…"))
-                        Spacer()
-                        Button(tr("取消", "Cancel")) { client.leave() }
+        GeometryReader { safe in
+            let insets = safe.safeAreaInsets
+            GeometryReader { proxy in
+                let scale = proxy.size.width / 390
+                let height = proxy.size.height / scale
+                pairingFace(height: height, top: insets.top / scale, bottom: insets.bottom / scale)
+                    .frame(width: 390, height: height)
+                    .scaleEffect(scale)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private var finding: Bool { client.state == .searching || client.state == .connecting }
+
+    private func pairingFace(height: CGFloat, top: CGFloat, bottom: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                topCap.frame(height: 46)
+                pairingScreen.frame(maxHeight: .infinity)
+            }
+            .padding(.top, max(top - 6, 8))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+            .background(BrushedPlate())
+            .overlay(alignment: .bottomLeading) { Screw().padding(.leading, 5).padding(.bottom, 4) }
+            .overlay(alignment: .bottomTrailing) { Screw().padding(.trailing, 5).padding(.bottom, 4) }
+            .overlay(alignment: .bottom) { PlateSeam() }
+            VStack(spacing: 14) {
+                if finding {
+                    Button {
+                        model.press()
+                        client.leave()
+                    } label: {
+                        Label(tr("取消", "Cancel"), systemImage: "xmark")
+                            .font(RemoteFont.key(17))
                     }
+                    .buttonStyle(RubberKey(color: RemoteColor.keyGrey, radius: 12, depth: 7))
+                    .frame(height: 64)
                 } else {
-                    if let scanError {
-                        Text(scanError).foregroundStyle(RemoteColor.amber)
-                    } else if case .issue(let message) = client.state {
-                        Text(message).foregroundStyle(RemoteColor.amber)
-                    }
                     Button(action: startScan) {
                         Label(tr("掃描配對碼", "Scan room code"), systemImage: "qrcode.viewfinder")
-                            .font(.headline).frame(maxWidth: .infinity).frame(height: 54)
-                            .foregroundStyle(Color.black)
-                            .background(RemoteColor.amber, in: RoundedRectangle(cornerRadius: 13))
+                            .font(RemoteFont.key(19))
                     }
-                    HStack {
-                        TextField(tr("或貼上配對碼", "Or paste a pairing code"), text: $model.codeText)
-                            .focused($field, equals: .code)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .submitLabel(.join).onSubmit(join)
-                        Button(tr("連線", "Join"), action: join)
-                            .font(.headline).disabled(model.codeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(RubberKey(color: RemoteColor.keyAmber, radius: 12, depth: 7))
+                    .frame(height: 72)
+                }
+                Text(tr("配對一次就好。之後鎖定手機或關掉 App，回來時會自動連回同一個包廂。",
+                        "You only pair once. Lock the phone or close the app, and it finds the same room again when you come back."))
+                    .font(RemoteFont.print(12))
+                    .foregroundStyle(RemoteColor.print.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 26)
+            .padding(.bottom, max(bottom, 16) + 8)
+        }
+        .frame(height: height)
+        .background(PlasticBody())
+        .overlay { Sheen(strength: 0.1) }
+        .overlay { ScreenRim() }
+    }
+
+    /// The green screen while not paired: what to do, step by step, and how it's going.
+    private var pairingScreen: some View {
+        let ink = RemoteColor.ink
+        return ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [RemoteColor.lcdTop, RemoteColor.lcdBottom], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7) {
+                    Text(tr("配對", "PAIR"))
+                        .font(RemoteFont.lcd(11, .heavy))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .foregroundStyle(RemoteColor.lcdTop)
+                        .background(ink)
+                    Spacer(minLength: 4)
+                    SignalBars(level: finding ? 1 : 0)
+                }
+                .font(RemoteFont.lcd(11, .bold))
+                Rectangle().fill(ink.opacity(0.55)).frame(height: 1).padding(.vertical, 4)
+                Text(tr("連接包廂", "JOIN THE ROOM"))
+                    .font(RemoteFont.lcd(22, .heavy))
+                    .padding(.top, 4)
+                VStack(alignment: .leading, spacing: 9) {
+                    pairingStep(1, tr("手機和 Mac 連上同一個 Wi-Fi", "Put the phone and Mac on the same Wi‑Fi"))
+                    pairingStep(2, tr("在 Mac 上打開 Roomtone", "Open Roomtone on the Mac"))
+                    pairingStep(3, tr("按下方「掃描配對碼」，對準桌上或電視旁的 QR Code",
+                                      "Tap Scan room code below and point it at the QR stand on the table or by the TV"))
+                }
+                .padding(.top, 12)
+                Spacer(minLength: 10)
+                // A big QR glyph in the screen's ink: what to look for on the Mac.
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.system(size: 96, weight: .light))
+                    .opacity(finding ? 0.5 : 0.3)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 10)
+                pairingStatus
+                Rectangle().fill(ink.opacity(0.55)).frame(height: 1).padding(.vertical, 6)
+                HStack(spacing: 6) {
+                    Text(tr("配對碼", "CODE")).font(RemoteFont.lcd(11, .heavy))
+                    TextField("", text: $model.codeText,
+                              prompt: Text(tr("或貼上配對碼", "or paste a code")).foregroundStyle(ink.opacity(0.45)))
+                        .font(RemoteFont.lcd(13, .bold))
+                        .focused($field, equals: .code)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(.join).onSubmit(join)
+                        .tint(ink)
+                    if !model.codeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(tr("連線", "JOIN"), action: join)
+                            .font(RemoteFont.lcd(11, .bold))
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 30)
+                            .foregroundStyle(RemoteColor.lcdTop)
+                            .background(ink, in: RoundedRectangle(cornerRadius: 4))
+                            .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 16).frame(height: 52)
-                    .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
-                    Label(tr("連線後，按「麥克風」再點開關即可開始唱。", "Once paired, tap Mic and turn the switch on to sing."),
-                          systemImage: "mic")
-                        .font(.subheadline)
-                        .foregroundStyle(RemoteColor.print)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(RemoteColor.amber)
-            .foregroundStyle(Palette.ink)
-            .padding(.horizontal, 26).padding(.vertical, 20)
-            .frame(maxWidth: 480)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .shadow(color: ink.opacity(0.22), radius: 0, x: 1, y: 1)  // LCD ghosting
+            PixelGrid().allowsHitTesting(false)
+            LCDGlare()
         }
-        .scrollDismissesKeyboard(.interactively)
+        .foregroundStyle(ink)
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(.black.opacity(0.7), lineWidth: 7)
+                .blur(radius: 4)
+                .offset(y: 2)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .allowsHitTesting(false)
+        }
+        .padding(9)
+        .background(
+            RoundedRectangle(cornerRadius: 15)
+                .fill(Color(red: 0.09, green: 0.09, blue: 0.10))
+                .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.09), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 1, y: -1)
+        )
+    }
+
+    private func pairingStep(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(number)")
+                .font(RemoteFont.lcd(12, .heavy))
+                .frame(width: 18, height: 18)
+                .foregroundStyle(RemoteColor.lcdTop)
+                .background(RemoteColor.ink, in: RoundedRectangle(cornerRadius: 3))
+            Text(text)
+                .font(RemoteFont.lcd(14, .bold))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// One line at the bottom of the screen: connecting, or what went wrong, in the screen's own ink.
+    @ViewBuilder private var pairingStatus: some View {
+        if finding {
+            HStack(spacing: 6) {
+                ProgressView().tint(RemoteColor.ink).controlSize(.small)
+                Text(client.reconnecting ? tr("正在連回上次的包廂…", "Finding your last room…") : tr("正在連線…", "Connecting…"))
+                    .font(RemoteFont.lcd(13, .heavy))
+            }
+        } else if let message = scanError ?? issueMessage {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(RemoteFont.lcd(12, .bold))
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(tr("連上後，按「麥克風」就能開始唱。", "Once paired, tap MIC to start singing."))
+                .font(RemoteFont.lcd(12, .bold))
+                .opacity(0.75)
+        }
+    }
+
+    private var issueMessage: String? {
+        if case .issue(let message) = client.state { return message }
+        return nil
     }
 
     // MARK: - The remote's face
@@ -859,20 +982,37 @@ struct RemoteView: View {
                         }
                     }
                 case .text(let title, let detail):
-                    Text(title).font(RemoteFont.lcd(17, .heavy)).lineLimit(1)
-                    if let detail {
-                        Text(detail).font(RemoteFont.lcd(13, .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    }
+                    flashText(title, detail, icon: nil)
+                case .hint(let title, let detail):
+                    flashText(title, detail, icon: "exclamationmark.triangle.fill")
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(model.lit ? RemoteColor.lcdBottom : RemoteColor.lcdOffBottom)
-            .overlay(alignment: .top) { Rectangle().fill(RemoteColor.ink).frame(height: 2) }
+            // Lit letters on dark ink, the screen's own reverse video, so a message stands out from the list.
+            .foregroundStyle(model.lit ? RemoteColor.lcdTop : RemoteColor.lcdOffTop)
+            .background(RemoteColor.ink.opacity(0.94), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(RemoteColor.lcdTop.opacity(0.35), lineWidth: 1).padding(2))
+            .padding(.horizontal, 2)
+            .padding(.bottom, 4)
+            .transition(.opacity)
         }
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
+    }
+
+    private func flashText(_ title: String, _ detail: String?, icon: String?) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if let icon { Image(systemName: icon).font(.system(size: 15, weight: .heavy)).padding(.top, 2) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(RemoteFont.lcd(17, .heavy)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail).font(RemoteFont.lcd(13, .semibold)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        .opacity(0.9)
+                }
+            }
+        }
     }
 
     // MARK: - Keys
@@ -1045,7 +1185,6 @@ struct RemoteView: View {
         .buttonStyle(RubberKey(color: RemoteColor.keyYellow, radius: 11, ink: RemoteColor.darkInk))
         .frame(width: 104, height: 52)
         .opacity(state?.saved == true ? 1 : 0.55)
-        .disabled(state?.saved != true)
         .accessibilityLabel(playing ? tr("暫停", "Pause") : tr("播放", "Play"))
     }
 
@@ -1099,7 +1238,16 @@ struct RemoteView: View {
         model.confirmLeave = false
         model.choosing = nil
         model.page = nil
+        let changed = model.mode != mode
         model.mode = mode
+        guard changed else { return }
+        switch mode {
+        case .search: model.teach("search", tr("點歌", "SONGS"), tr("輸入歌名、歌手或歌號，選一首就能點播或插播", "Type a song, artist or number, then pick one to queue or sing now"))
+        case .upNext: model.teach("upNext", tr("待播", "QUEUE"), tr("排隊中的歌。選一首可以插播或刪除", "Songs waiting their turn. Pick one to move it up or remove it"))
+        case .player: model.teach("player", tr("播放", "PLAYBACK"), tr("暫停、快轉、音調和歌詞大小", "Pause, skip ahead, key and lyric size"))
+        case .sound: model.teach("sound", tr("音效", "SOUND"), tr("上下選一項，左右調大小：音樂、麥克風、回音", "Up and down to pick, left and right to adjust: music, mic, echo"))
+        default: break
+        }
     }
 
     private func move(_ step: Int) {
@@ -1257,17 +1405,30 @@ struct RemoteView: View {
         model.press()
         guard client.songs != nil else { return model.show(.text(tr("未連線", "Not connected"), nil)) }
         guard !client.songEditPending else { return }
+        let player = client.player
+        // Keys that can't work right now only say why, and nothing changes on the Mac.
+        guard player?.title != nil else {
+            return model.show(.hint(tr("現在沒有在播歌", "Nothing is playing"), tr("先按「點歌」選一首", "Press SONGS to pick one")), seconds: 3)
+        }
+        switch control {
+        case .playPause, .replay, .back10, .forward10, .keyUp, .keyDown, .keyReset:
+            guard player?.saved == true else {
+                return model.show(.hint(tr("YouTube 直播不能調整", "Can't change a stream"),
+                                        tr("暫停、快轉和音調要等歌下載好", "Pause, seek and key work once the song has downloaded")), seconds: 3.2)
+            }
+        case .lyrics, .lyricsBigger, .lyricsSmaller:
+            guard player?.lyricsAvailable == true else {
+                return model.show(.hint(tr("這首沒有歌詞", "No lyrics for this song"),
+                                        tr("Mac 找不到這首的歌詞，可在 Mac 的歌曲旁放同名的 .lrc 檔", "The Mac found none. Put a .lrc file with the same name next to the song on the Mac")),
+                                  seconds: 3.6)
+            }
+        default: break
+        }
         client.control(control)
         switch control {
         case .playPause:
-            guard client.player?.saved == true else {
-                return model.show(.text(tr("這首不能暫停", "Can't pause this one"), tr("YouTube 直播只能切歌或全螢幕", "A YouTube stream can only skip or fill the screen")), seconds: 3)
-            }
             model.show(.text(client.player?.playing == true ? tr("❚❚ 暫停", "❚❚ Paused") : tr("▶ 播放", "▶ Playing"), nil))
         case .lyrics:
-            guard client.player?.lyricsAvailable == true else {
-                return model.show(.text(tr("這首沒有歌詞", "No lyrics for this song"), nil))
-            }
             model.show(.text(client.player?.lyricsShown == true ? tr("歌詞 關", "Lyrics off") : tr("歌詞 開", "Lyrics on"),
                              client.player?.lyricsShown == true ? nil : tr("對不上拍子？長按「歌詞」拖動對時", "Off the beat? Hold LYRICS to line them up")))
         case .back10: model.show(.text(tr("倒退 10 秒", "Back 10 s"), nil))
@@ -1287,9 +1448,21 @@ struct RemoteView: View {
         guard client.songs != nil else { return model.show(.text(tr("未連線", "Not connected"), nil)) }
         let state = client.player ?? PlayerState()
         let said = state.vocalsPress
-        // The Mac also says it on the TV, so everyone in the room knows.
-        if state.vocals != .none, !client.songEditPending { client.control(.vocals) }
-        model.show(.text(said.title, said.detail), seconds: said.detail == nil ? 1.8 : 4)
+        switch state.vocals {
+        case .vocals, .karaoke:
+            // Both versions are there: switch. The Mac also says it on the TV, so everyone in the room knows.
+            guard !client.songEditPending else { return }
+            client.control(.vocals)
+            model.show(.text(said.title, said.detail), seconds: 1.8)
+        case .notMade:
+            model.show(.hint(tr("伴唱還沒做好", "Karaoke isn't ready"),
+                             tr("先唱原唱。Mac 做好伴唱後，這裡會亮「伴唱已備好」", "Sing with vocals for now. This key says KARAOKE READY once the Mac has made it")), seconds: 3.6)
+        case .failed:
+            model.show(.hint(tr("伴唱製作失敗", "Making karaoke failed"), tr("請在 Mac 的「我的歌曲」重試", "Try again from My songs on the Mac")), seconds: 3.6)
+        default:
+            // No other version to switch to: say why, and change nothing.
+            model.show(.hint(said.title, said.detail), seconds: 3.6)
+        }
     }
 
     /// Picks a song from a list; the next screen asks 點播 or 插播.

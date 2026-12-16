@@ -20,7 +20,16 @@ final class RoomHost: ObservableObject {
         }
     }
 
-    let ticket = RoomTicket()
+    /// The same room code every time the Mac app opens, so a paired phone finds the room again by itself.
+    let ticket = RoomHost.rememberedTicket()
+
+    private static func rememberedTicket() -> RoomTicket {
+        let key = "RoomTicket"
+        if let code = UserDefaults.standard.string(forKey: key), let ticket = RoomTicket(code: code) { return ticket }
+        let ticket = RoomTicket()
+        UserDefaults.standard.set(ticket.code, forKey: key)
+        return ticket
+    }
     @Published var webRemoteURL: URL? {
         didSet { pairingCode = makePairingCode() }
     }

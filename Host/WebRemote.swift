@@ -452,10 +452,12 @@ input { width: 100%; font: 600 16px ui-monospace, Menlo, monospace; color: var(-
   width: calc(100% - 12px); }
 input::placeholder { color: #0e292966; }
 .toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 14px); transform: translate(-50%, -30px); opacity: 0;
-  background: #000d; color: #5bff6b; font: 800 15px ui-monospace, Menlo, monospace; padding: 10px 16px; border-radius: 6px;
-  box-shadow: 0 0 0 1px #5bff6b55; transition: .2s; text-shadow: 2px 2px 0 #000; max-width: 90vw; z-index: 9; }
+  background: #0e2929f2; color: var(--lcd1); font: 800 16px ui-monospace, Menlo, monospace; padding: 11px 14px; border-radius: 5px;
+  box-shadow: inset 0 0 0 2px #0e2929, inset 0 0 0 3px #c4d9ad59, 0 6px 18px #0008; transition: .2s; width: min(380px, calc(100vw - 28px));
+  z-index: 9; pointer-events: none; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
-.toast small { display: block; color: #ffeb4d; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast.hint::before { content: "⚠ "; }
+.toast small { display: block; margin-top: 4px; font-size: 13px; font-weight: 600; opacity: .9; line-height: 1.35; }
 .note { text-align: center; font-size: 12px; color: #9c9585; margin-top: 14px; }
 .stripe { height: 4px; border-radius: 2px; margin: 0 8px 12px; background: linear-gradient(90deg, #e06b6b, #e7a74f, #e5d35b, #67b37a, #5a8fd6, #9a6ad0); opacity: .55; }
 #raise-glass { margin: 0 12px 4px auto; min-height: 38px; padding: 0 12px; }
@@ -589,11 +591,21 @@ async function api(path, body, quiet) {
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
-function toast(text, detail) {
+function toast(text, detail, hint) {
   const box = $("toast"); box.textContent = text;
   if (detail) box.appendChild(el("small", null, detail));
-  box.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.remove("show"), detail ? 3500 : 1600);
-  if (navigator.vibrate) navigator.vibrate(12);
+  box.classList.toggle("hint", !!hint);
+  box.classList.add("show"); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.remove("show"), hint ? 3600 : detail ? 3200 : 1800);
+  if (navigator.vibrate) navigator.vibrate(hint ? [12, 60, 12] : 12);
+}
+// Something that can't be done right now, and why. Nothing is sent to the Mac.
+function hint(text, detail) { toast(text, detail, true); }
+// What a key is for, the first few times it's pressed, then never again.
+function teach(key, text, detail) {
+  const name = "RemoteHint." + key, seen = +(localStorage.getItem(name) || 0);
+  if (seen >= 3) return;
+  localStorage.setItem(name, seen + 1); toast(text, detail);
 }
 async function send(cmd, text, detail) {
   if (editing) return;
@@ -610,7 +622,29 @@ async function send(cmd, text, detail) {
     render();
   }
 }
-const control = c => send({ control: { _0: c } });
+const SEEK = ["playPause", "replay", "back10", "forward10", "keyDown", "keyUp", "keyReset"];
+const LYRICS = ["lyrics", "lyricsBigger", "lyricsSmaller"];
+// Keys that can't work right now only say why, and nothing changes on the Mac.
+function control(c) {
+  if (!S) return;
+  const p = S.player;
+  if (!p.title) return hint(t("現在沒有在播歌|Nothing is playing"), t("先按「點歌」選一首|Press SONGS to pick one"));
+  if (SEEK.includes(c) && !p.saved)
+    return hint(t("YouTube 直播不能調整|Can't change a stream"), t("暫停、快轉和音調要等歌下載好|Pause, seek and key work once the song has downloaded"));
+  if (LYRICS.includes(c) && !p.lyricsAvailable)
+    return hint(t("這首沒有歌詞|No lyrics for this song"), t("Mac 找不到這首的歌詞，可在 Mac 的歌曲旁放同名的 .lrc 檔|The Mac found none. Put a .lrc file with the same name next to the song on the Mac"));
+  const said = {
+    playPause: () => S.player.playing ? t("▶ 播放|▶ Playing") : t("❚❚ 暫停|❚❚ Paused"),
+    replay: () => t("重唱 ⟲|From the top ⟲"),
+    back10: () => t("◀◀ 倒退 10 秒|◀◀ Back 10 s"), forward10: () => t("▶▶ 快轉 10 秒|▶▶ Ahead 10 s"),
+    keyDown: () => t("降 ♭ |Key ♭ ") + keyText(), keyUp: () => t("升 ♯ |Key ♯ ") + keyText(),
+    lyrics: () => S.player.lyricsShown ? t("歌詞 開|Lyrics on") : t("歌詞 關|Lyrics off"),
+    lyricsBigger: () => t("歌詞大小 |Lyrics size ") + pct(S.player.lyricsSize) + "%",
+    lyricsSmaller: () => t("歌詞大小 |Lyrics size ") + pct(S.player.lyricsSize) + "%",
+  }[c];
+  send({ control: { _0: c } }, said);
+}
+function keyText() { const k = S.player.semitones; return k === 0 ? t("原調|0") : (k > 0 ? "+" : "") + k; }
 function addSong(video, savedID, title) {
   const command = savedID ? { addSaved: { _0: savedID } } : { add: { _0: video } };
   return send(command, () => queuePosition(video, savedID) || t("未能加入待播|Couldn’t add to the queue"), title);
@@ -621,7 +655,12 @@ const playSaved = (id, title) => send({ playSaved: { _0: id } }, t("立即播放
 
 async function level(name, step) {
   const now = S.mixer[name], value = Math.min(1, Math.max(0, Math.round((now + step) * 20) / 20));
-  try { S = await api("/api/level", { control: name, value }); render(); } catch (e) { toast(t("沒有連上 Mac|Can't reach the Mac")); }
+  if (value === now) return hint(step > 0 ? t("已經最大聲|Already at the top") : t("已經最小聲|Already at the bottom"));
+  try {
+    S = await api("/api/level", { control: name, value }); render();
+    const label = (LEVELS.find(l => l[0] === name) || [, name])[1];
+    toast((step > 0 ? "▲ " : "▼ ") + t(label) + " " + pct(S.mixer[name]) + "%", "▮".repeat(Math.round(S.mixer[name] * 10)).padEnd(10, "▯"));
+  } catch (e) { toast(t("沒有連上 Mac|Can't reach the Mac")); }
 }
 async function sound(step) {
   const n = S.sounds.length, index = (S.mixer.sound + step + n) % n;
@@ -657,7 +696,7 @@ function render() {
   $("pp").hidden = !saved;
   document.querySelectorAll('#more [data-c]').forEach(b => {
     const only = ["back10", "forward10", "replay", "keyDown", "keyUp"].includes(b.dataset.c);
-    b.disabled = ((only || b.dataset.c === "playPause") && !saved) || (["lyricsSmaller", "lyricsBigger"].includes(b.dataset.c) && !p.lyricsAvailable) || (b.dataset.c === "bigVideo" && !p.title);
+    b.classList.toggle("dim", ((only || b.dataset.c === "playPause") && !saved) || (LYRICS.includes(b.dataset.c) && !p.lyricsAvailable) || (b.dataset.c === "bigVideo" && !p.title));
   });
   $("pos").textContent = saved ? time(p.position) : "—";
   $("key").textContent = p.semitones === 0 ? t("原調|0") : (p.semitones > 0 ? "+" : "") + p.semitones;
@@ -1016,13 +1055,21 @@ document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("on", x === b));
   ["more", "songs", "queue", "sound"].forEach(id => $(id).classList.toggle("hide", id !== tab));
   render();
+  ({ songs: () => teach("search", t("點歌|SONGS"), t("輸入歌名、歌手或歌號，選一首就能點播或插播|Type a song, artist or number, then pick one to queue or sing now")),
+     queue: () => teach("upNext", t("待播|QUEUE"), t("排隊中的歌。選一首可以插播或刪除|Songs waiting their turn. Pick one to move it up or remove it")),
+     more: () => teach("player", t("播放|PLAYBACK"), t("暫停、快轉、音調和歌詞大小|Pause, skip ahead, key and lyric size")),
+     sound: () => teach("sound", t("音效|SOUND"), t("用 − 和 + 調音樂、麥克風和回音大小|Use − and + to set music, mic and echo")) }[tab] || (() => {}))();
 });
 document.querySelectorAll("[data-c]").forEach(b => b.onclick = () => control(b.dataset.c));
 $("vocals").onclick = () => {
   if (!S) return;
   const v = S.vocals;
-  if (v.state !== "none") control("vocals");
-  toast(v.pressTitle, v.pressDetail);
+  if (v.state === "vocals" || v.state === "karaoke") {
+    // Both versions are there: switch. The Mac also says it on the TV.
+    send({ control: { _0: "vocals" } }, v.pressTitle, v.pressDetail);
+  } else {
+    hint(v.pressTitle, v.pressDetail);
+  }
 };
 $("skip").onclick = () => { const n = S?.upcoming[0]; if (n) send({ next: { _0: n.id } }, t("切歌 ▶▶|Skip ▶▶"), n.title); };
 $("yt").onclick = runSearch;

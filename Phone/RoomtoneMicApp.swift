@@ -15,8 +15,13 @@ struct RoomtoneMicApp: App {
                 .onChange(of: client.state) { _, state in
                     UIApplication.shared.isIdleTimerDisabled = state == .live
                 }
-                .onChange(of: phase) { _, newPhase in
-                    if newPhase == .background { client.mute() }
+                // Lock the phone or switch apps and it lets the room go; come back and it joins the same room again.
+                .onChange(of: phase, initial: true) { _, newPhase in
+                    switch newPhase {
+                    case .background: client.suspend()
+                    case .active: client.resume()
+                    default: break
+                    }
                 }
         }
     }

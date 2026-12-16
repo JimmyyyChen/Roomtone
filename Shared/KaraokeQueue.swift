@@ -426,9 +426,10 @@ extension PlayerState {
         switch vocals {
         case .vocals: (tr("伴唱 ♪", "KARAOKE ♪"), tr("已去掉原唱人聲", "The singer is off"))
         case .karaoke: (tr("原唱 🎤", "VOCALS 🎤"), tr("已開啟原唱人聲", "The singer is back on"))
-        case .notMade, .failed:
-            (tr("伴唱還沒好，先唱原唱", "Karaoke isn't ready yet"),
-             tr("開始製作伴唱，\(minutesLeft)，好了會自動切換", "Making it now, \(minutesLeft). It switches by itself."))
+        case .notMade:
+            (tr("伴唱還沒做好", "Karaoke isn't ready"), tr("先唱原唱，做好後就能切換", "Sing with vocals for now; it can switch once it's made"))
+        case .failed:
+            (tr("伴唱製作失敗", "Making karaoke failed"), tr("請在 Mac 的「我的歌曲」重試", "Try again from My songs on the Mac"))
         case .making:
             (tr("伴唱製作中", "Making karaoke") + (karaokePercent.map { " \($0)%" } ?? ""),
              tr("\(minutesLeft)，好了會自動切換", "\(minutesLeft.prefix(1).uppercased() + minutesLeft.dropFirst()). It switches by itself."))
