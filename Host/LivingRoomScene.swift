@@ -178,6 +178,9 @@ final class LivingRoomScene: NSObject {
     private var pulseTarget = 0.0
     private var pulse = 0.0
     private var lastTime: TimeInterval?
+    /// The mirror ball's turn and the bulbs' twinkle, added up frame by frame so a speed change never jumps them.
+    private var ballAngle = 0.0
+    private var twinkleClock = 0.0
     private var nextSweep: TimeInterval?
     private var sweepStarted: TimeInterval?
     private var lastRect: CGRect??
@@ -450,8 +453,9 @@ final class LivingRoomScene: NSObject {
             screenMaterial.diffuse.intensity = CGFloat(0.92 + 0.08 * flicker)
         }
 
-        // The mirror ball turns slowly, faster and brighter while a song plays.
-        partyRig.eulerAngles.y = CGFloat(fmod(time * (0.09 + 0.19 * p), 2 * .pi))
+        // The mirror ball turns slowly, a little faster and brighter while a song plays (one turn in about a minute).
+        ballAngle = fmod(ballAngle + dt * (0.05 + 0.06 * p), 2 * .pi)
+        partyRig.eulerAngles.y = CGFloat(ballAngle)
         for (index, light) in partyLights.enumerated() {
             let wobble = 0.9 + 0.1 * sin(time * (1.1 + Double(index) * 0.3))
             light.light?.intensity = CGFloat(235 * (0.045 + 0.955 * p) * wobble)
@@ -459,8 +463,9 @@ final class LivingRoomScene: NSObject {
         partyBall.emission.intensity = CGFloat(0.05 + 0.35 * p)
 
         // The tiny lights twinkle, each at its own pace.
+        twinkleClock += dt * (0.6 + 0.2 * p)
         for bulb in bulbs {
-            let twinkle = max(0, sin(time * bulb.speed * (1 + 0.6 * p) + bulb.phase))
+            let twinkle = max(0, sin(twinkleClock * bulb.speed + bulb.phase))
             bulb.material.emission.intensity = CGFloat(0.28 + (0.42 + 0.38 * p) * twinkle * twinkle)
         }
 
