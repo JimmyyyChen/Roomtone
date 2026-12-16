@@ -295,11 +295,10 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Up next, open over the big video.
     @State private var queueOpen = false
-    @State private var playbackSettingsOpen = false
     @State private var dockHovered = false
     @State private var qrHovered = false
 
-    private var keepFullScreenControls: Bool { queueOpen || playbackSettingsOpen || dockHovered || qrHovered || model.joinOpen }
+    private var keepFullScreenControls: Bool { queueOpen || dockHovered || qrHovered || model.joinOpen }
 
     private var compactCodeShown: Bool {
         guard room.pairingCode != nil, !model.joinOpen else { return false }
@@ -427,7 +426,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         .onChange(of: model.videoExpanded) { _, expanded in
             if !expanded {
                 queueOpen = false
-                playbackSettingsOpen = false
                 dockHovered = false
             }
             NSCursor.setHiddenUntilMouseMoves(expanded && !model.joinOpen && model.stageView?.window?.isKeyWindow == true)
@@ -782,8 +780,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
             Spacer(minLength: 0)
             if queueOpen {
                 fullScreenQueue.transition(.opacity)
-            } else if playbackSettingsOpen {
-                playbackSettings.transition(.opacity)
             }
             VStack(spacing: 8) {
                 if hasTimeline {
@@ -794,7 +790,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                         .help(tr("或按 Esc", "Or press Esc"))
                     osdKey(tr("待播 \(room.songs.upcoming.count)", "Queue \(room.songs.upcoming.count)"),
                            icon: "list.bullet", lit: queueOpen) {
-                        playbackSettingsOpen = false
                         queueOpen.toggle()
                     }
                     if let next = room.songs.upcoming.first {
@@ -815,18 +810,16 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                             .opacity(0.8)
                     }
                     Spacer(minLength: 6)
-                    if hasTimeline || !lyrics.tracks.isEmpty {
-                        osdKey(tr("播放設定", "Playback settings"), icon: "slider.horizontal.3", lit: playbackSettingsOpen) {
-                            queueOpen = false
-                            playbackSettingsOpen.toggle()
-                        }
-                    }
                     if !compactCodeShown {
                         osdKey(tr("加入包廂", "Join room"), icon: "qrcode", lit: model.joinOpen) {
                             model.joinOpen.toggle()
                             if model.joinOpen { model.showControls() }
                         }
                     }
+                }
+                // Key, vocals and lyrics, always out below: no settings key to open first.
+                if hasTimeline || !lyrics.tracks.isEmpty {
+                    playbackSettings.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(8)
@@ -837,7 +830,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
         }
         .padding(18)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: queueOpen)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: playbackSettingsOpen)
     }
 
     /// A key on the TV's on-screen menu, the same as the song book's.
@@ -863,7 +855,7 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
     }
 
     private var playbackSettings: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 8) {
             if hasTimeline {
                 HStack(spacing: 8) {
                     osdKey(tr("降 ♭", "Key −"), icon: nil) { deck.setKey(deck.semitones - 1) }
@@ -878,6 +870,9 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                         .disabled(deck.sourceURL == nil)
                 }
             }
+            if hasTimeline && !lyrics.tracks.isEmpty {
+                Rectangle().fill(KTV.gold.opacity(0.4)).frame(width: 1, height: 24).padding(.horizontal, 4)
+            }
             if !lyrics.tracks.isEmpty {
                 HStack(spacing: 8) {
                     osdKey(tr("歌詞", "Lyrics"), icon: "captions.bubble", lit: lyrics.shown) { lyrics.shown.toggle() }
@@ -890,8 +885,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 }
             }
         }
-        .padding(8)
-        .background { osdPlate }
     }
 
     /// Up next over the big video: 插播 moves a song to the front, 刪除 takes it out.
