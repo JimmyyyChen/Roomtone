@@ -290,23 +290,6 @@ struct LyricsOverlay: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .background {
-                if dragged != nil || lines.now != nil || lines.next != nil {
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black.opacity(stageContrast ? 0.84 : 0.73), location: 0.25),
-                        .init(color: .black.opacity(stageContrast ? 0.88 : 0.79), location: 0.72),
-                        .init(color: .clear, location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                    .mask {
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0), .init(color: .black, location: 0.12),
-                            .init(color: .black, location: 0.88), .init(color: .clear, location: 1),
-                        ], startPoint: .leading, endPoint: .trailing)
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
             .overlay(alignment: .top) { if adjustable { banner } }
             .contentShape(Rectangle())
             .allowsHitTesting(adjustable)
@@ -342,7 +325,7 @@ struct LyricsOverlay: View {
         .multilineTextAlignment(.center)
         .lineLimit(2)
         .minimumScaleFactor(0.6)
-        .shadow(color: .black, radius: 2, y: 2)
+        .modifier(LyricShadow())
         .padding(.horizontal, 30)
         .padding(.vertical, 16 * scale)
     }
@@ -378,7 +361,7 @@ struct LyricsOverlay: View {
         }
         .frame(height: rowHeight * 5)
         .clipped()
-        .shadow(color: .black.opacity(0.8), radius: 3)
+        .modifier(LyricShadow())
         .padding(.top, 34 * min(scale, 1.2))
         .padding(.bottom, 10)
     }
@@ -495,6 +478,15 @@ final class LyricsScroll: ObservableObject {
 }
 
 /// Click to show or hide the lyrics. The arrow beside it chooses the language and fixes the timing.
+/// No band behind the lyrics: a tight dark edge and a soft glow keep the letters readable over any video.
+private struct LyricShadow: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .shadow(color: .black.opacity(0.7), radius: 1, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.45), radius: 5)
+    }
+}
+
 struct LyricsMenu: View {
     @ObservedObject var store: LyricsStore
 

@@ -857,11 +857,19 @@ struct KTVSongBook: View {
                             .buttonStyle(KTVScreenButton(size: 12 * k))
                             .help(tr("移到下一首", "Move it to play next"))
                     }
-                    Button(tr("刪除", "Remove")) { room.removeSong(entry.id) }
+                    Button(tr("刪除", "Remove")) { removeFromQueue(entry) }
                         .buttonStyle(KTVScreenButton(size: 12 * k))
                 }
             }
         }
+    }
+
+    /// Takes a song out of the queue. If it was still downloading only for this spot, the download stops too.
+    private func removeFromQueue(_ entry: KaraokeQueue.Entry) {
+        room.removeSong(entry.id)
+        guard let video = entry.video, library.song(for: entry) == nil, downloader.download(for: video) != nil else { return }
+        let stillWanted = room.songs.upcoming.contains { $0.video == video } || room.songs.current?.video == video
+        if !stillWanted { downloader.cancel(video) }
     }
 
     // MARK: Rows

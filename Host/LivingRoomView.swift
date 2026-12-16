@@ -801,7 +801,6 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                     model.revealTV()
                 }
                 .help(tr("或按 Esc", "Or press Esc"))
-                viewButton(tr("回客廳", "Back to room"), icon: "sofa") { model.stayInRoom() }
                 Spacer()
                 if !compactCodeShown { joinButton }
             }
@@ -851,6 +850,9 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
             .foregroundStyle(Palette.ink)
             .background { consolePlate }
             .onHover { dockHovered = $0 }
+            // Back to the sofa, centered at the bottom under the transport.
+            viewButton(tr("回客廳", "Back to room"), icon: "sofa") { model.stayInRoom() }
+                .onHover { dockHovered = $0 }
         }
         .padding(18)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: queueOpen)

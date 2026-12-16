@@ -170,7 +170,20 @@ final class SongLibrary: ObservableObject {
     }
 
     /// Takes a song off My songs. A saved YouTube song's folder goes to the Trash; an added file stays where it is.
+    /// What Roomtone made from it, its sound copy and karaoke versions, goes to the Trash too.
     func remove(_ song: SavedSong) {
+        // Work these out before anything moves: they're named after the files as they are now.
+        let audio = song.preparedAudio
+        var made: [URL] = []
+        if ["mp4", "mov", "m4v"].contains(song.file.pathExtension.lowercased()) {
+            made.append(VideoAudio.audioURL(for: song.file).deletingLastPathComponent())
+        }
+        if let audio {
+            VocalRemover.shared.forget(audio)
+            if let stems = VocalRemover.songFolder(for: audio) { made.append(stems) }
+        }
+        let leftovers = made.filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        if !leftovers.isEmpty { NSWorkspace.shared.recycle(leftovers) }
         if song.video != nil {
             NSWorkspace.shared.recycle([song.file.deletingLastPathComponent()])
             // The Trash moves the folder after this returns.

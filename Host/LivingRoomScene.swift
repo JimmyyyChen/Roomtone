@@ -110,8 +110,6 @@ final class LivingRoomScene: NSObject {
     private let machineFace = SCNNode()
     private let machineMaterial = SCNMaterial()
     private static let joinStandSize = SIMD2<Float>(0.25, 0.3125)
-    private let joinStand = SCNNode()
-    private let joinStandFace = SCNNode()
     private let tvJoinStand = SCNNode()
     private let tvJoinStandFace = SCNNode()
     private let joinStandPaper = SCNMaterial()
@@ -210,8 +208,6 @@ final class LivingRoomScene: NSObject {
     /// Start at the current pose even when the user changes destination mid-move.
     func go(to next: RoomSpot, animated: Bool) {
         spot = next
-        joinStand.isHidden = next != .room
-        tvJoinStand.isHidden = next != .tv
         let pose = pose(for: next)
         let aim = SCNNode()
         aim.simdPosition = pose.position
@@ -546,8 +542,8 @@ final class LivingRoomScene: NSObject {
         }
         let stand: CGRect?
         switch arrival {
-        case .room: stand = project(joinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
-        case .tv: stand = project(tvJoinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
+        // One stand, on the cabinet beside the TV, seen from the room and from the TV alike.
+        case .room, .tv: stand = project(tvJoinStandFace, Self.joinStandSize, renderer, renderSize: renderSize)
         default: stand = nil
         }
         if lastJoinStandRect != .some(stand) {
@@ -1105,11 +1101,11 @@ final class LivingRoomScene: NSObject {
 
         // Stuff on top of the cabinet beside the TV: a photo and a stack of discs.
         let photo = SCNNode()
-        let frame = box(0.16, 0.21, 0.015, surface("wood", repeats: (1, 1), tint: NSColor(white: 0.6, alpha: 1), lacquer: 0.5))
+        let frame = box(0.19, 0.14, 0.015, surface("wood", repeats: (1, 1), tint: NSColor(white: 0.6, alpha: 1), lacquer: 0.5))
         photo.addChildNode(frame)
-        photo.addChildNode(at(plane(0.13, 0.18, matte(RoomTextures.photo(), rough: 0.3)), (0, 0, 0.0076)))
+        photo.addChildNode(at(plane(0.165, 0.11, matte(RoomTextures.photo(), rough: 0.3)), (0, 0, 0.0076)))
         photo.eulerAngles = SCNVector3(-0.18, -0.25, 0)
-        add(photo, at: (0.46, 0.47 + 0.1, -2.33))
+        add(photo, at: (0.44, 0.47 + 0.068, -2.33))
         for i in 0..<4 {
             let disc = box(0.14, 0.01, 0.125, matte(NSColor(white: i % 2 == 0 ? 0.08 : 0.75, alpha: 1), rough: 0.3))
             disc.eulerAngles.y = CGFloat(Double(i) * 0.07 - 0.1)
@@ -1325,7 +1321,6 @@ final class LivingRoomScene: NSObject {
 
         let top = 0.41
         let x0 = -0.2, z0 = 0.3
-        buildJoinStand(joinStand, face: joinStandFace, at: (x0 - 0.20, top, z0 - 0.24), yaw: 0.40)
         buildTeaTray(at: (x0 + 0.02, top, z0 - 0.10))
         buildSongBook(at: (x0 - 0.18, top, z0 + 0.065))
         buildTableRemote(at: (x0 + 0.03, top, z0 + 0.09))
@@ -2496,9 +2491,9 @@ enum RoomTextures {
         }
     }
 
-    /// A family photo on the cabinet, faded.
+    /// The photo on the cabinet: friends at KTV (`photo.jpg`), or a drawn family photo if it's missing.
     static func photo() -> CGImage {
-        make(260, 360) { context, size in
+        image("photo") ?? make(260, 360) { context, size in
             let sky = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
                                  colors: [rgb(0.62, 0.7, 0.72), rgb(0.82, 0.74, 0.6)] as CFArray, locations: [0, 1])!
             context.drawLinearGradient(sky, start: CGPoint(x: 0, y: 360), end: CGPoint(x: 0, y: 120), options: [])

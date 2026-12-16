@@ -235,6 +235,30 @@ final class VocalRemover: ObservableObject {
         }
     }
 
+    /// Stops and drops every version of a song that's being taken away, so nothing is made from it.
+    func forget(_ source: URL) {
+        let jobs = Set(waiting.filter { $0.source == source } + paused.keys.filter { $0.source == source }
+                       + runs.keys.filter { $0.source == source })
+        guard !jobs.isEmpty else { return }
+        for job in jobs {
+            waiting.removeAll { $0 == job }
+            requests[job] = nil
+            failures[job] = nil
+            paused[job] = nil
+            // Taken off the list first, so its end isn't counted as a failure.
+            if let run = runs.removeValue(forKey: job) {
+                run.process.resume()
+                run.process.terminate()
+            }
+            if running == job {
+                running = nil
+                clock?.cancel()
+                clock = nil
+            }
+        }
+        reprioritize()
+    }
+
     private func pause(_ job: Job) -> Bool {
         guard let run = runs[job], run.process.suspend() else { return false }
         run.pauseClock()
