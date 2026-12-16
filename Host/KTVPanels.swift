@@ -646,7 +646,9 @@ struct KTVSongBook: View {
                 Button(tr("移除", "Remove"), role: .destructive) { library.remove(song) }
             }
         } message: {
-            Text(removing?.video != nil ? tr("已儲存的影片會移到垃圾桶。", "Its saved video goes to the Trash.") : tr("檔案會留在原本的位置。", "The file itself stays where it is."))
+            Text(removing?.video != nil
+                 ? tr("影片、歌詞和伴唱版本會永久刪除，不會進垃圾桶，無法復原。", "Its video, lyrics and karaoke versions are deleted for good, not moved to the Trash. This can't be undone.")
+                 : tr("伴唱版本會刪除，檔案會留在原本的位置。", "Its karaoke versions are deleted. The file itself stays where it is."))
         }
     }
 

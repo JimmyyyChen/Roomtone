@@ -48,7 +48,7 @@ Two songs save at a time, or one while YouTube is playing. The current song gets
 
 When a song finishes saving, Roomtone starts making its Fast karaoke version.
 
-Select a song in My songs to play it. Saved YouTube songs also have a button that adds them to the queue, so they show on the iPhone like any other song. A saved song in the queue plays from the saved copy, not from YouTube. **Add file** adds a WAV, MP3, M4A, AAC, or MP4 file from your Mac, and the file stays where it is. Control-click a song to remove it. Removing a saved YouTube song moves its folder to the Trash.
+Select a song in My songs to play it. Saved YouTube songs also have a button that adds them to the queue, so they show on the iPhone like any other song. A saved song in the queue plays from the saved copy, not from YouTube. **Add file** adds a WAV, MP3, M4A, AAC, or MP4 file from your Mac, and the file stays where it is. Control-click a song to remove it. Removing a saved YouTube song deletes its folder for good, not to the Trash, along with its karaoke versions. This can't be undone. For an added file, only its karaoke versions are deleted.
 
 Two example music videos are built into the Mac app: 我是機車少女 – Last Summer (月亮惹的禍) and 海豚刑警 – 安平之光. They show in My songs like any other song, and you can remove them. The files are in `Host/Resources`. They add about 108 MB to the app and to the source folder, so don’t share the app or the archive with them inside.
 

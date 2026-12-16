@@ -169,8 +169,8 @@ final class SongLibrary: ObservableObject {
         return song(for: file)
     }
 
-    /// Takes a song off My songs. A saved YouTube song's folder goes to the Trash; an added file stays where it is.
-    /// What Roomtone made from it, its sound copy and karaoke versions, goes to the Trash too.
+    /// Takes a song off My songs and deletes it for good, not to the Trash: a saved YouTube song's folder,
+    /// and what Roomtone made from any song (its sound copy and karaoke versions). An added file stays where it is.
     func remove(_ song: SavedSong) {
         // Work these out before anything moves: they're named after the files as they are now.
         let audio = song.preparedAudio
@@ -182,12 +182,21 @@ final class SongLibrary: ObservableObject {
             VocalRemover.shared.forget(audio)
             if let stems = VocalRemover.songFolder(for: audio) { made.append(stems) }
         }
-        let leftovers = made.filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
-        if !leftovers.isEmpty { NSWorkspace.shared.recycle(leftovers) }
         if song.video != nil {
-            NSWorkspace.shared.recycle([song.file.deletingLastPathComponent()])
-            // The Trash moves the folder after this returns.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.reload() }
+            // Only a folder inside Movies › Roomtone, never the whole folder or anything outside it.
+            func path(_ url: URL) -> String {
+                var text = url.standardizedFileURL.path(percentEncoded: false)
+                while text.count > 1, text.hasSuffix("/") { text.removeLast() }
+                return text
+            }
+            let folder = song.file.deletingLastPathComponent()
+            if path(folder.deletingLastPathComponent()) == path(VideoDownloader.folder) { made.append(folder) }
+        }
+        for url in made where FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if song.video != nil {
+            // Its folder is gone, so it drops off the list below.
         } else if song.isExample {
             let hidden = UserDefaults.standard.stringArray(forKey: Self.hiddenExamplesKey) ?? []
             UserDefaults.standard.set(hidden + [song.id], forKey: Self.hiddenExamplesKey)
@@ -259,8 +268,8 @@ struct SongSidebar: View {
             Button("Remove", role: .destructive) { library.remove(song) }
         } message: { song in
             Text(song.video != nil
-                 ? "The saved video goes to the Trash. You can put it back from there."
-                 : "The file stays where it is on your Mac.")
+                 ? "The saved video, its lyrics and karaoke versions are deleted for good. This can't be undone."
+                 : "Its karaoke versions are deleted. The file stays where it is on your Mac.")
         }
     }
 
