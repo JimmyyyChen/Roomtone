@@ -32,6 +32,12 @@ final class LivingRoomModel: ObservableObject {
     @Published private(set) var turning: SpeakerKnob?
     /// The video fills the stage. Mouse motion reveals the TV without switching Spaces.
     @Published private(set) var videoExpanded = false
+    /// While the video fills the stage, moving the mouse shows a "Back to TV" button for a few seconds.
+    /// The video stays big until that button (or Esc) is used.
+    @Published private(set) var controlsShown = false
+    /// The user went back to the TV on purpose: don't make the video big again until they ask or a new song starts.
+    private var stayAtTV = false
+    private var hideControls: DispatchWorkItem?
     enum VideoMode { case absent, away, paused, playing }
     private var videoMode = VideoMode.absent
     weak var stageView: NSView?
@@ -108,9 +114,11 @@ final class LivingRoomModel: ObservableObject {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if videoExpanded { videoExpanded = false }
+        controlsShown = false
     }
 
     func updateVideo(_ mode: VideoMode) {
+        if mode == .absent { stayAtTV = false }
         videoMode = mode
         idle?.cancel()
         restoreWindow?.cancel()
@@ -140,13 +148,13 @@ final class LivingRoomModel: ObservableObject {
                     if let view = self?.stageView, let window = view.window,
                        event.window === window, event.deltaX != 0 || event.deltaY != 0,
                        view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
-                        self?.revealTV()
+                        self?.pointerMoved()
                     }
                 }
                 return event
             }
         }
-        guard mode == .playing, !videoExpanded else { return }
+        guard mode == .playing, !videoExpanded, !stayAtTV else { return }
         if requestedFullScreen {
             scheduleExpansion()
         } else {
@@ -166,12 +174,40 @@ final class LivingRoomModel: ObservableObject {
             requestedFullScreen = true
             window.toggleFullScreen(nil)
         }
+        stayAtTV = false
         videoExpanded = true
+        controlsShown = false
     }
 
+    /// Back to the TV on purpose (the button, Esc): the video stays on the TV until "Expand video".
     func revealTV() {
+        idle?.cancel()
+        hideControls?.cancel()
+        controlsShown = false
+        stayAtTV = true
         if videoExpanded { videoExpanded = false }
-        scheduleExpansion()
+    }
+
+    /// The mouse moved: over a big video, show the Back to TV button for a moment; the video stays big.
+    func pointerMoved() {
+        if videoExpanded {
+            showControls()
+        } else {
+            scheduleExpansion()
+        }
+    }
+
+    func showControls() {
+        guard videoExpanded else { return }
+        controlsShown = true
+        hideControls?.cancel()
+        let later = DispatchWorkItem { [weak self] in
+            guard let self, videoExpanded else { return }
+            controlsShown = false
+            if stageView?.window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(true) }
+        }
+        hideControls = later
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: later)
     }
 
     func hoverCode(_ inside: Bool) {
@@ -181,7 +217,7 @@ final class LivingRoomModel: ObservableObject {
 
     private func scheduleExpansion() {
         idle?.cancel()
-        guard videoMode == .playing, !scanning, !videoExpanded else { return }
+        guard videoMode == .playing, !scanning, !videoExpanded, !stayAtTV else { return }
         let later = DispatchWorkItem { [weak self] in self?.expandVideo() }
         idle = later
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: later)
@@ -271,8 +307,13 @@ struct LivingRoomStage<Player: View, Book: View>: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
+                if model.videoExpanded, model.controlsShown {
+                    expandedControls
+                        .transition(.opacity)
+                }
                 shortcuts
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.controlsShown)
             .frame(width: size.width, height: size.height)
             .clipped()
         }
@@ -316,8 +357,11 @@ struct LivingRoomStage<Player: View, Book: View>: View {
 
     private func tapped(_ target: RoomSpot?) {
         if model.videoExpanded {
+            if target == nil || target == .tv {
+                model.showControls()
+                return
+            }
             model.revealTV()
-            if target == nil || target == .tv { return }
         }
         if target == nil && model.bookOpen {
             model.bookOpen = false
@@ -361,6 +405,11 @@ struct LivingRoomStage<Player: View, Book: View>: View {
             // When the camera turns away or the song book is up, it hides but keeps playing.
             player()
                 .frame(width: rect.width, height: rect.height)
+                .overlay {
+                    // On the TV, the picture sits inside the tube: the bezel's shadow, scan lines and glass.
+                    if !expanded { CRTGlass().allowsHitTesting(false) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : rect.height * 0.02))
                 .offset(x: rect.minX, y: rect.minY)
                 .opacity(expanded || visible && !book ? 1 : 0)
                 .allowsHitTesting(expanded || visible && !book && model.spot == .tv)
@@ -506,7 +555,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
                     viewButton(tr("放大播放", "Expand video"), icon: "arrow.up.left.and.arrow.down.right") {
                         model.expandVideo()
                     }
-                    .help(tr("移動滑鼠即可回到電視", "Move the mouse to return to the TV"))
+                    .help(tr("全螢幕播放，按 Esc 或「回到電視」回來", "Fill the window; press Esc or Back to TV to return"))
                 }
                 LanguageSwitch()
             }
@@ -529,6 +578,26 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         .padding(14)
         .frame(width: size.width, height: size.height)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.spot)
+    }
+
+    /// Over a big video: one button back to the TV, plus play/pause for saved songs.
+    private var expandedControls: some View {
+        VStack {
+            HStack(spacing: 10) {
+                Spacer()
+                if hasTimeline {
+                    viewButton(deck.isPlaying ? tr("暫停", "Pause") : tr("播放", "Play"),
+                               icon: deck.isPlaying ? "pause.fill" : "play.fill") { deck.toggle() }
+                }
+                viewButton(tr("回到電視", "Back to TV"), icon: "arrow.down.right.and.arrow.up.left") {
+                    model.revealTV()
+                }
+                .help(tr("或按 Esc", "Or press Esc"))
+            }
+            Spacer()
+        }
+        .padding(18)
+        .onHover { inside in if inside { model.showControls() } }
     }
 
     private func viewButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -582,10 +651,28 @@ struct LivingRoomStage<Player: View, Book: View>: View {
 
 }
 
-/// The glass of an old TV tube over what the song machine draws: fine scan lines, darker corners, a soft glare.
+/// The glass of an old TV tube over what the song machine draws: fine scan lines, darker corners, a soft glare,
+/// and the shadow the bezel casts onto the glass set back inside it.
 struct CRTGlass: View {
     var body: some View {
         ZStack {
+            GeometryReader { proxy in
+                let size = proxy.size
+                ZStack {
+                    LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: size.height * 0.2)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                    LinearGradient(colors: [.black.opacity(0.3), .clear], startPoint: .bottom, endPoint: .top)
+                        .frame(height: size.height * 0.1)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                    LinearGradient(colors: [.black.opacity(0.38), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: size.width * 0.06)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    LinearGradient(colors: [.black.opacity(0.38), .clear], startPoint: .trailing, endPoint: .leading)
+                        .frame(width: size.width * 0.06)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
             Canvas { context, size in
                 for y in stride(from: 0.0, to: size.height, by: 3) {
                     context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)), with: .color(.black.opacity(0.16)))

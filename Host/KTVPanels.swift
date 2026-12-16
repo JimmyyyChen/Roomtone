@@ -12,6 +12,9 @@ enum KTV {
     static let orange = Color(red: 0.9, green: 0.6, blue: 0.32)
     static let red = Color(red: 0.72, green: 0.22, blue: 0.17)
     static let cyan = Color(red: 0.62, green: 0.84, blue: 0.86)
+    /// An old TV's on-screen letters.
+    static let osdGreen = Color(red: 0.35, green: 1, blue: 0.42)
+    static let osdYellow = Color(red: 1, green: 0.92, blue: 0.3)
     static let pink = Color(red: 0.88, green: 0.56, blue: 0.68)
     static let blue = Color(red: 0.14, green: 0.32, blue: 0.31)
     static let deepBlue = Color(red: 0.055, green: 0.16, blue: 0.17)
@@ -945,24 +948,69 @@ struct KTVStandby: View {
 
     private var k: CGFloat { min(2.2, max(0.6, size.height / 400)) }
 
+    /// An old TV's AV-input blue screen with the set's own green and white on-screen letters,
+    /// the way a home KTV box sat waiting for a song around 2005.
     var body: some View {
-        VStack(spacing: 10 * k) {
-            Text("Roomtone").font(.system(size: 48 * k, weight: .semibold, design: .serif))
-                .italic().foregroundStyle(Palette.ink).shadow(radius: 3, y: 2)
-            Text(tr("今晚想唱什麼？", "What shall we sing tonight?"))
-                .font(KTVType.heading(18 * k)).foregroundStyle(Palette.ink).shadow(radius: 3)
-            Button(tr("打開點歌本", "Open song book"), action: openBook)
-                .buttonStyle(KTVScreenButton(lit: true, size: 15 * k))
-                .padding(.top, 6 * k)
-            OutlinedText(tr("已點 \(queued) 首", "Queue · \(queued)"), size: 11 * k, color: KTV.cyan)
+        TimelineView(.periodic(from: .now, by: 0.6)) { timeline in
+            let blink = Int(timeline.date.timeIntervalSinceReferenceDate / 0.6) % 2 == 0
+            ZStack {
+                VStack {
+                    HStack(alignment: .top) {
+                        osd("AV 1", 22, KTV.osdGreen)
+                        Spacer()
+                        osd(Self.clock.string(from: timeline.date), 18, KTV.osdGreen)
+                    }
+                    Spacer()
+                    HStack {
+                        osd(tr("已點 \(queued) 首", "QUEUE \(queued)"), 15, KTV.osdYellow)
+                        Spacer()
+                        osd("STEREO", 15, KTV.osdGreen)
+                    }
+                }
+                .padding(.horizontal, 26 * k).padding(.vertical, 18 * k)
+                VStack(spacing: 8 * k) {
+                    Text(tr("請點歌", "SELECT A SONG"))
+                        .font(.system(size: 46 * k, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 0, x: 3 * k, y: 3 * k)
+                    osd(tr("PLEASE SELECT A SONG", "請點歌"), 14, .white)
+                    Button(action: openBook) {
+                        HStack(spacing: 8 * k) {
+                            Text("▶").opacity(blink ? 1 : 0)
+                            Text(tr("點歌本  SONG BOOK", "SONG BOOK  點歌本"))
+                        }
+                        .font(.system(size: 17 * k, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k)
+                        .padding(.horizontal, 16 * k).padding(.vertical, 7 * k)
+                        .overlay(Rectangle().strokeBorder(.white, lineWidth: 2 * k)
+                            .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 12 * k)
+                }
+            }
         }
         .frame(width: size.width, height: size.height)
-        .background {
-            Rooftops(wide: true)
-                .overlay(LinearGradient(colors: [KTV.navy.opacity(0.65), KTV.navy.opacity(0.18)],
-                                        startPoint: .leading, endPoint: .trailing))
-        }
+        .background(LinearGradient(colors: [Color(red: 0.06, green: 0.18, blue: 0.74), Color(red: 0.03, green: 0.11, blue: 0.6)],
+                                   startPoint: .top, endPoint: .bottom))
     }
+
+    private func osd(_ text: String, _ points: CGFloat, _ color: Color) -> some View {
+        Text(text)
+            .font(.system(size: points * k, weight: .heavy, design: .monospaced))
+            .tracking(1.5 * k)
+            .foregroundStyle(color)
+            .shadow(color: .black, radius: 0, x: 2 * k, y: 2 * k)
+    }
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "a h:mm"
+        return formatter
+    }()
 }
 
 // MARK: - The amplifier

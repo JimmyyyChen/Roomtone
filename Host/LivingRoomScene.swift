@@ -91,8 +91,10 @@ final class LivingRoomScene: NSObject {
     private var lastArrival: RoomSpot??
 
     // The TV's 16:9 screen.
-    static let screenSize = SIMD2<Float>(0.70, 0.394)
-    static let screenCenter = SIMD3<Float>(-0.15, 0.82, -1.966)
+    // The glass sits 3.5 cm inside the bezel, whose front is at z = -1.967.
+    static let screenSize = SIMD2<Float>(0.86, 0.484)
+    static let screenCenter = SIMD3<Float>(-0.15, 0.843, -2.002)
+    static let bezelFront: Float = -1.967
     static let fieldOfView: Float = 44
     // The song machine (點歌機) in the cabinet under the TV: the front with its buttons and display.
     static let machineSize = SIMD2<Float>(0.65, 0.14)
@@ -237,7 +239,7 @@ final class LivingRoomScene: NSObject {
             // straight ahead, so the screen and the machine's front stay square for what's drawn on them.
             // Reserve the side gutters for the pairing slip even in a tall window.
             let aspect = Float(max(0.5, (viewSize.width - 300) / max(1, viewSize.height)))
-            let top = Self.screenCenter.y + Self.screenSize.y / 2 + 0.09
+            let top = Self.screenCenter.y + Self.screenSize.y / 2 + 0.06
             let bottom = Self.machineCenter.y - Self.machineSize.y / 2 - 0.045
             let height = max(top - bottom, Self.machineSize.x * 1.25 / aspect)
             let distance = height / (2 * tan(Self.fieldOfView / 2 * .pi / 180))
@@ -873,25 +875,65 @@ final class LivingRoomScene: NSObject {
         let silver = surface("metal", repeats: (4, 4), tint: NSColor(red: 0.8, green: 0.8, blue: 0.82, alpha: 1), rough: 0.32, metal: 0.55)
         let dark = matte(NSColor(white: 0.07, alpha: 1), rough: 0.5)
         let baseY = 0.47
-        // Foot, bulky back and the silver front.
-        tv.addChildNode(at(box(0.42, 0.025, 0.3, chamfer: 0.006, dark), (Double(c.x), baseY + 0.0125, Double(c.z) - 0.25)))
-        tv.addChildNode(at(box(0.74, 0.5, 0.36, chamfer: 0.05, dark), (Double(c.x), baseY + 0.275, Double(c.z) - 0.25)))
-        tv.addChildNode(at(box(0.5, 0.36, 0.16, chamfer: 0.06, dark), (Double(c.x), baseY + 0.29, Double(c.z) - 0.48)))
-        let bezelCenterY = baseY + 0.025 + 0.29
-        tv.addChildNode(at(box(0.88, 0.58, 0.07, chamfer: 0.015, silver), (Double(c.x), bezelCenterY, Double(c.z) - 0.036)))
-        // A dark frame around the glass.
-        tv.addChildNode(at(plane(0.735, 0.425, matte(NSColor(white: 0.03, alpha: 1), rough: 0.3)), (Double(c.x), Double(c.y), Double(c.z) - 0.0015)))
+        let x = Double(c.x), f = Double(Self.bezelFront)
+        let screenW = Double(Self.screenSize.x), screenH = Double(Self.screenSize.y)
+        // The opening in the bezel, a little bigger than the glass, and the silver front around it:
+        // thin at the sides and top, a strip for the speaker slots below.
+        let holeW = screenW + 0.012, holeH = screenH + 0.012
+        let side = 0.055, topBorder = 0.045, bottomBorder = 0.1
+        let outerW = holeW + 2 * side, outerH = holeH + topBorder + bottomBorder
+        let bottomY = baseY + 0.025
+        let bezelCenterY = bottomY + outerH / 2
+        let depth = 0.075
+        // Foot, a slimmer back and the tube's hump behind.
+        tv.addChildNode(at(box(0.44, 0.025, 0.28, chamfer: 0.006, dark), (x, baseY + 0.0125, f - 0.2)))
+        tv.addChildNode(at(box(outerW - 0.12, outerH - 0.08, 0.26, chamfer: 0.05, dark), (x, bezelCenterY - 0.01, f - depth - 0.13)))
+        tv.addChildNode(at(box(0.5, 0.36, 0.12, chamfer: 0.05, dark), (x, bezelCenterY - 0.02, f - depth - 0.3)))
+        // The bezel: one silver piece with a hole for the glass, so the screen sits inside it.
+        let outline = NSBezierPath(roundedRect: NSRect(x: -outerW / 2, y: -outerH / 2, width: outerW, height: outerH),
+                                   xRadius: 0.02, yRadius: 0.02)
+        let holeY = -outerH / 2 + bottomBorder
+        outline.append(NSBezierPath(roundedRect: NSRect(x: -holeW / 2, y: holeY, width: holeW, height: holeH),
+                                    xRadius: 0.012, yRadius: 0.012))
+        outline.windingRule = .evenOdd
+        outline.flatness = 0.001
+        let shape = SCNShape(path: outline, extrusionDepth: depth)
+        shape.chamferRadius = 0.008
+        shape.materials = [silver, dark, silver, silver, dark]
+        tv.addChildNode(at(SCNNode(geometry: shape), (x, bezelCenterY, f - depth / 2)))
+        // Inside the opening: dark walls from the bezel's front back to the glass, lit by the room, so the picture
+        // looks set into the set. A black backing behind the glass.
+        let glassZ = Double(c.z)
+        let well = f - glassZ
+        let inner = matte(NSColor(white: 0.09, alpha: 1), rough: 0.55)
+        let cy = Double(c.y)
+        tv.addChildNode(at(plane(well, holeH, inner), (x - holeW / 2 + 0.0008, cy, glassZ + well / 2), euler: (0, .pi / 2, 0)))
+        tv.addChildNode(at(plane(well, holeH, inner), (x + holeW / 2 - 0.0008, cy, glassZ + well / 2), euler: (0, -.pi / 2, 0)))
+        tv.addChildNode(at(plane(holeW, well, inner), (x, cy + holeH / 2 - 0.0008, glassZ + well / 2), euler: (.pi / 2, 0, 0)))
+        tv.addChildNode(at(plane(holeW, well, inner), (x, cy - holeH / 2 + 0.0008, glassZ + well / 2), euler: (-.pi / 2, 0, 0)))
+        tv.addChildNode(at(plane(holeW, holeH, matte(NSColor(white: 0.02, alpha: 1), rough: 0.4)), (x, cy, glassZ - 0.002)))
         screenNode.geometry = SCNPlane(width: CGFloat(Self.screenSize.x), height: CGFloat(Self.screenSize.y))
         screenNode.geometry?.firstMaterial = screenMaterial
         screenNode.simdPosition = c
         tv.addChildNode(screenNode)
+        // The bezel's shadow on the glass: darker under the top lip, soft along the sides.
+        let shade = SCNMaterial()
+        shade.lightingModel = .constant
+        shade.diffuse.contents = RoomTextures.tubeShadow()
+        shade.writesToDepthBuffer = false
+        shade.blendMode = .alpha
+        let shadow = plane(screenW, screenH, shade)
+        shadow.castsShadow = false
+        shadow.renderingOrder = 5
+        tv.addChildNode(at(shadow, (x, cy, glassZ + 0.0006)))
         // Speaker slots, a badge and the power light along the bottom.
         let slots = matte(RoomTextures.slots(), rough: 0.6)
+        let stripY = bottomY + bottomBorder / 2
         for side in [-1.0, 1.0] {
-            tv.addChildNode(at(plane(0.2, 0.05, slots), (Double(c.x) + side * 0.26, bezelCenterY - 0.25, Double(c.z) - 0.0005)))
+            tv.addChildNode(at(plane(0.22, 0.05, slots), (x + side * 0.3, stripY, f + 0.0005)))
         }
-        tv.addChildNode(at(plane(0.18, 0.03, matte(RoomTextures.badge(), rough: 0.4, metal: 0.4)), (Double(c.x), bezelCenterY - 0.25, Double(c.z) - 0.0005)))
-        tv.addChildNode(at(sphere(0.004, glow(NSColor(red: 1, green: 0.2, blue: 0.1, alpha: 1), 1.5)), (Double(c.x) + 0.39, bezelCenterY - 0.255, Double(c.z) - 0.001)))
+        tv.addChildNode(at(plane(0.18, 0.03, matte(RoomTextures.badge(), rough: 0.4, metal: 0.4)), (x, stripY, f + 0.0005)))
+        tv.addChildNode(at(sphere(0.004, glow(NSColor(red: 1, green: 0.2, blue: 0.1, alpha: 1), 1.5)), (x + outerW / 2 - 0.05, stripY - 0.005, f + 0.001)))
         add(tv)
 
         // Stuff on top of the cabinet beside the TV: a photo and a stack of discs.
@@ -900,7 +942,7 @@ final class LivingRoomScene: NSObject {
         photo.addChildNode(frame)
         photo.addChildNode(at(plane(0.13, 0.18, matte(RoomTextures.photo(), rough: 0.3)), (0, 0, 0.0076)))
         photo.eulerAngles = SCNVector3(-0.18, -0.25, 0)
-        add(photo, at: (0.42, 0.47 + 0.1, -2.33))
+        add(photo, at: (0.46, 0.47 + 0.1, -2.33))
         for i in 0..<4 {
             let disc = box(0.14, 0.01, 0.125, matte(NSColor(white: i % 2 == 0 ? 0.08 : 0.75, alpha: 1), rough: 0.3))
             disc.eulerAngles.y = CGFloat(Double(i) * 0.07 - 0.1)
@@ -1896,6 +1938,23 @@ enum RoomTextures {
     }
 
     /// The TV's speaker slots.
+    /// The bezel's shadow on the TV glass, black with alpha: heavy under the top lip, lighter at the sides and bottom.
+    static func tubeShadow() -> CGImage {
+        make(512, 288) { context, size in
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!
+            func band(_ alpha: CGFloat, from start: CGPoint, to end: CGPoint) {
+                let colors = [CGColor(gray: 0, alpha: alpha), CGColor(gray: 0, alpha: 0)] as CFArray
+                let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1])!
+                context.drawLinearGradient(gradient, start: start, end: end, options: [])
+            }
+            let w = size.width, h = size.height
+            band(0.8, from: CGPoint(x: 0, y: h), to: CGPoint(x: 0, y: h * 0.75))
+            band(0.4, from: CGPoint(x: 0, y: 0), to: CGPoint(x: 0, y: h * 0.12))
+            band(0.5, from: CGPoint(x: 0, y: 0), to: CGPoint(x: w * 0.07, y: 0))
+            band(0.5, from: CGPoint(x: w, y: 0), to: CGPoint(x: w * 0.93, y: 0))
+        }
+    }
+
     static func slots() -> CGImage {
         make(256, 64) { context, size in
             context.setFillColor(rgb(0.55, 0.55, 0.56))
