@@ -74,7 +74,7 @@ final class LivingRoomScene: NSObject {
     var viewSize = CGSize(width: 1240, height: 716) {
         didSet {
             guard oldValue != viewSize, viewSize.width > 0, viewSize.height > 0 else { return }
-            go(to: spot, animated: false)
+            if walk != nil { retarget() } else { go(to: spot, animated: false) }
         }
     }
 
@@ -83,6 +83,9 @@ final class LivingRoomScene: NSObject {
     var onScreenRect: ((CGRect?) -> Void)?
     /// Called the same way with the song machine's front, so its buttons can be pressed.
     var onMachineRect: ((CGRect?) -> Void)?
+    /// Called on the main thread when the camera stops at a spot (with that spot), and with nil when it starts walking.
+    var onArrival: ((RoomSpot?) -> Void)?
+    private var lastArrival: RoomSpot??
 
     // The TV's 16:9 screen.
     static let screenSize = SIMD2<Float>(0.70, 0.394)
@@ -109,9 +112,7 @@ final class LivingRoomScene: NSObject {
     private let partyBall = SCNMaterial()
     private var bulbs: [(material: SCNMaterial, speed: Double, phase: Double)] = []
     private var hazeLights: [SCNNode] = []
-    private let ledSign = SCNMaterial()
     /// How much of the LED words the sign shows at once, as a share of them.
-    private var ledShown = 0.3
     private let clockHour = SCNNode()
     private let clockMinute = SCNNode()
 
@@ -146,27 +147,221 @@ final class LivingRoomScene: NSObject {
 
     // MARK: Camera
 
-    /// Glides the camera to a spot.
+    /// Moves the camera to a spot. Animated, it moves like a person: gets up off the sofa (or up from a crouch),
+    /// walks around the coffee table with a little head bob, then crouches at the TV or the amp, or turns and sits back down.
     func go(to next: RoomSpot, animated: Bool) {
+        let previous = spot
         spot = next
         let pose = pose(for: next)
         let aim = SCNNode()
         aim.simdPosition = pose.position
         aim.simdLook(at: pose.target)
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = animated ? 1.8 : 0
-        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0, 0.18, 1)
-        rig.simdPosition = pose.position
-        rig.simdOrientation = aim.simdOrientation
-        cameraNode.camera?.focusDistance = CGFloat(simd_distance(pose.position, pose.focus))
-        cameraNode.camera?.fStop = pose.fStop
         // Like a camera operator opening up for the dark corner under the TV.
-        cameraNode.camera?.exposureOffset = next == .speaker ? 0.5 : next == .tv ? -0.7 : -1.1
-        SCNTransaction.commit()
-        settled = (lastTime ?? 0) + (animated ? 1.9 : 0)
-        if !animated { sway = next == .room ? 1 : 0 }
+        let exposure: CGFloat = next == .speaker ? 0.5 : next == .tv ? -0.7 : -1.1
+        let focus = CGFloat(simd_distance(pose.position, pose.focus))
+        if animated, let now = lastTime {
+            walk = makeWalk(from: previous, to: next, at: now, final: pose.position, finalTurn: aim.simdOrientation,
+                            looksAt: pose.target, exposure: exposure, focus: focus, fStop: pose.fStop)
+            settled = walk!.end + 0.1
+        } else {
+            walk = nil
+            rig.simdPosition = pose.position
+            rig.simdOrientation = aim.simdOrientation
+            cameraNode.camera?.focusDistance = focus
+            cameraNode.camera?.fStop = pose.fStop
+            cameraNode.camera?.exposureOffset = exposure
+            settled = lastTime ?? 0
+            sway = next == .room ? 1 : 0
+        }
         lastRect = nil
         lastMachine = nil
+    }
+
+    // MARK: Walking
+
+    /// The window changed size mid-walk: keep walking, to where the spot is now.
+    private func retarget() {
+        let pose = pose(for: spot)
+        let aim = SCNNode()
+        aim.simdPosition = pose.position
+        aim.simdLook(at: pose.target)
+        walk?.to = pose.position
+        walk?.toTurn = aim.simdOrientation
+        walk?.looksAt = pose.target
+    }
+
+    private struct Walk {
+        var start: TimeInterval
+        var rise: Double, stroll: Double, lower: Double
+        var from: SIMD3<Float>, fromTurn: simd_quatf
+        var path: [SIMD3<Float>], lengths: [Float]
+        var to: SIMD3<Float>, toTurn: simd_quatf, looksAt: SIMD3<Float>
+        var sits: Bool, wasSitting: Bool
+        var exposure: (CGFloat, CGFloat), focus: (CGFloat, CGFloat), fStop: (CGFloat, CGFloat)
+        var end: TimeInterval { start + rise + stroll + lower }
+        var length: Float { lengths.last ?? 0 }
+
+        func point(at s: Float) -> SIMD3<Float> {
+            guard path.count > 1 else { return path.first ?? .zero }
+            let s = min(max(s, 0), length)
+            var i = 1
+            while i < lengths.count - 1 && lengths[i] < s { i += 1 }
+            let span = max(lengths[i] - lengths[i - 1], 1e-5)
+            return simd_mix(path[i - 1], path[i], SIMD3(repeating: (s - lengths[i - 1]) / span))
+        }
+    }
+    private var walk: Walk?
+    private var walkRoll: Float = 0
+    private static let standHeight: Float = 1.58
+
+    /// Where a person stands before sitting or crouching at a spot.
+    private static func standPoint(_ spot: RoomSpot) -> SIMD2<Float> {
+        switch spot {
+        case .room: [-0.03, 1.28]
+        case .tv: [-0.15, -0.8]
+        case .speaker: [0.62, -1.28]
+        }
+    }
+
+    private static func smooth(_ x: Double) -> Float {
+        let t = Float(min(max(x, 0), 1))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Facing along a direction, looking a little down, the way people look while they walk.
+    private static func facing(_ direction: SIMD3<Float>, pitch: Float = -0.12) -> simd_quatf {
+        var flat = SIMD3<Float>(direction.x, 0, direction.z)
+        if simd_length(flat) < 1e-4 { flat = [0, 0, -1] }
+        flat = simd_normalize(flat)
+        let forward = simd_normalize(flat + SIMD3(0, tan(pitch), 0))
+        let right = simd_normalize(simd_cross(forward, [0, 1, 0]))
+        let up = simd_cross(right, forward)
+        return simd_quatf(simd_float3x3(columns: (right, up, -forward)))
+    }
+
+    /// Which way a turn faces, as compass angle and up/down angle.
+    private static func yawPitch(_ q: simd_quatf) -> (Float, Float) {
+        let f = q.act([0, 0, -1])
+        return (atan2(-f.x, -f.z), asin(min(max(f.y, -1), 1)))
+    }
+    /// Turns from one way to another like a head does: around and up/down, never tilting sideways.
+    private static func blend(_ a: simd_quatf, _ b: simd_quatf, _ t: Float) -> simd_quatf {
+        let (ya, pa) = yawPitch(a), (yb, pb) = yawPitch(b)
+        var dy = yb - ya
+        while dy > .pi { dy -= 2 * .pi }
+        while dy < -.pi { dy += 2 * .pi }
+        let yaw = ya + dy * t
+        return facing([-sin(yaw), 0, -cos(yaw)], pitch: pa + (pb - pa) * t)
+    }
+
+    private func makeWalk(from previous: RoomSpot, to next: RoomSpot, at now: TimeInterval, final: SIMD3<Float>, finalTurn: simd_quatf,
+                          looksAt: SIMD3<Float>, exposure: CGFloat, focus: CGFloat, fStop: CGFloat) -> Walk {
+        let height = Self.standHeight
+        let midWalk = walk != nil
+        let here = rig.simdPosition
+        let start = midWalk ? SIMD2(here.x, here.z) : Self.standPoint(previous)
+        let goal = Self.standPoint(next)
+        // Around the right end of the coffee table, between the sofa and the TV.
+        var points = [start]
+        if (start.y > 0.6) != (goal.y > 0.6) {
+            let aisle: [SIMD2<Float>] = [[0.55, 1.0], [0.72, 0.35], [0.5, -0.35]]
+            points += start.y > goal.y ? aisle : aisle.reversed()
+        }
+        points.append(goal)
+        // A smooth line through the points (Catmull-Rom), in small straight pieces.
+        var path: [SIMD3<Float>] = []
+        if points.count == 2 || simd_distance(start, goal) < 0.05 {
+            for i in 0...24 { let p = simd_mix(start, goal, SIMD2(repeating: Float(i) / 24)); path.append([p.x, height, p.y]) }
+        } else {
+            let padded = [points[0]] + points + [points[points.count - 1]]
+            for k in 1..<(padded.count - 2) {
+                let (p0, p1, p2, p3) = (padded[k - 1], padded[k], padded[k + 1], padded[k + 2])
+                for i in 0..<16 {
+                    let t = Float(i) / 16, t2 = t * t, t3 = t2 * t
+                    let a = 2 * p1, b = p2 - p0, c = 2 * p0 - 5 * p1 + 4 * p2 - p3, d = 3 * p1 - p0 - 3 * p2 + p3
+                    let p = 0.5 * (a + b * t + c * t2 + d * t3)
+                    path.append([p.x, height, p.y])
+                }
+            }
+            path.append([goal.x, height, goal.y])
+        }
+        var lengths: [Float] = [0]
+        for i in 1..<path.count { lengths.append(lengths[i - 1] + simd_distance(path[i - 1], path[i])) }
+        let length = lengths.last ?? 0
+        let camera = cameraNode.camera
+        return Walk(start: now,
+                    rise: midWalk ? 0.3 : previous == .room ? 0.8 : 0.65,
+                    stroll: length < 0.05 ? 0.2 : Double(length / 1.5) + 0.35,
+                    lower: next == .room ? 1.0 : 0.6,
+                    from: here, fromTurn: rig.simdOrientation,
+                    path: path, lengths: lengths, to: final, toTurn: finalTurn, looksAt: looksAt,
+                    sits: next == .room, wasSitting: !midWalk && previous == .room,
+                    exposure: (camera?.exposureOffset ?? exposure, exposure),
+                    focus: (camera?.focusDistance ?? focus, focus), fStop: (camera?.fStop ?? fStop, fStop))
+    }
+
+    /// Where the camera is, which way it faces and how much it rolls, partway through a walk.
+    private func pose(of w: Walk, at time: TimeInterval) -> (SIMD3<Float>, simd_quatf, Float) {
+        let height = Self.standHeight
+        let elapsed = time - w.start
+        let length = w.length
+        // Looking straight at a point from a place.
+        func eyes(_ from: SIMD3<Float>, _ point: SIMD3<Float>) -> simd_quatf {
+            let d = point - from
+            return Self.facing(d, pitch: atan2(d.y, simd_length(SIMD2(d.x, d.z))))
+        }
+        // Eyes partly on the way ahead and more and more on where they're headed: the TV, the amp, or the sofa seat.
+        let seat = SIMD3<Float>(w.to.x, 1.05, w.to.z + 1.0)
+        func lookTurn(_ u: Double) -> simd_quatf {
+            let s = length * Float(u - sin(2 * .pi * u) / (2 * .pi))
+            let here = w.point(at: s)
+            let ahead = w.point(at: s + 0.45) - here
+            let along = simd_length(ahead) > 0.02 ? ahead : w.point(at: length) - w.point(at: max(0, length - 0.3))
+            let goal = eyes(here, w.sits ? seat : w.looksAt)
+            if w.sits {
+                // Near the sofa, already turning round to sit facing the TV.
+                return Self.blend(Self.blend(Self.facing(along), goal, 0.35), w.toTurn, Self.smooth((u - 0.45) / 0.55))
+            }
+            return Self.blend(Self.facing(along), goal, 0.55 + 0.45 * Self.smooth((u - 0.5) / 0.5))
+        }
+        // Turning starts while getting up and finishes over the first steps, so the view never whips round.
+        let riseEnd = Self.blend(w.fromTurn, lookTurn(0.02), 0.55)
+        func strollTurn(_ u: Double) -> simd_quatf { Self.blend(riseEnd, lookTurn(u), Self.smooth(u / 0.35)) }
+        if elapsed < w.rise {
+            // Getting up: lean forward, push up, turn toward the way out.
+            let u = elapsed / w.rise
+            let k = Self.smooth(u)
+            var p = simd_mix(w.from, w.path[0], SIMD3(repeating: k))
+            p.y = w.from.y + (height - w.from.y) * Self.smooth((u - 0.2) / 0.8)
+            if w.wasSitting { p.y -= 0.06 * Float(sin(.pi * min(u / 0.55, 1))) }
+            return (p, Self.blend(w.fromTurn, riseEnd, k), 0)
+        }
+        if elapsed < w.rise + w.stroll {
+            // Walking: slow start, steady, slow stop; the head dips once a step and sways once a stride.
+            let u = (elapsed - w.rise) / w.stroll
+            let s = length * Float(u - sin(2 * .pi * u) / (2 * .pi))
+            let speed = length * Float(1 - cos(2 * .pi * u)) / Float(w.stroll)
+            let f = min(1, speed / 0.9)
+            let turn = strollTurn(u)
+            var p = w.point(at: s)
+            let step = s / 0.7 * .pi
+            p.y -= 0.022 * f * (0.5 - 0.5 * cos(2 * step))
+            p += turn.act([1, 0, 0]) * (0.013 * f * sin(step))
+            return (p, turn, 0.007 * f * sin(step))
+        }
+        // Crouching at the TV or the amp, or turning round and sitting back down on the sofa.
+        let u = (elapsed - w.rise - w.stroll) / w.lower
+        let begin = w.path[w.path.count - 1], endTurn = strollTurn(1)
+        if w.sits {
+            let turn = Self.blend(endTurn, w.toTurn, Self.smooth(u / 0.45))
+            let k = Self.smooth((u - 0.35) / 0.6)
+            var p = simd_mix(begin, w.to, SIMD3(repeating: k))
+            p.y -= 0.025 * Float(sin(.pi * min(max((u - 0.82) / 0.18, 0), 1)))
+            return (p, turn, 0)
+        }
+        let k = Self.smooth(u)
+        let p = simd_mix(begin, w.to, SIMD3(repeating: k))
+        return (p, Self.blend(Self.blend(endTurn, eyes(p, w.looksAt), Self.smooth(u / 0.4)), w.toTurn, Self.smooth((u - 0.6) / 0.4)), 0)
     }
 
     private func pose(for spot: RoomSpot) -> (position: SIMD3<Float>, target: SIMD3<Float>, focus: SIMD3<Float>, fStop: CGFloat) {
@@ -277,15 +472,34 @@ final class LivingRoomScene: NSObject {
         if lastTime == nil { settled = time }
         lastTime = time
         party += (partyTarget - party) * min(1, dt * 0.9)
+        if let w = walk {
+            let (position, turn, roll) = pose(of: w, at: time)
+            rig.simdPosition = position
+            rig.simdOrientation = turn
+            walkRoll = roll
+            let k = CGFloat(Self.smooth((time - w.start) / (w.end - w.start)))
+            let elapsed = time - w.start, walking: CGFloat = -1.15
+            if elapsed < w.rise + w.stroll {
+                let e = CGFloat(Self.smooth(elapsed / (w.rise + 0.4 * w.stroll)))
+                cameraNode.camera?.exposureOffset = w.exposure.0 + (walking - w.exposure.0) * e
+            } else {
+                let e = CGFloat(Self.smooth((elapsed - w.rise - w.stroll) / w.lower))
+                cameraNode.camera?.exposureOffset = walking + (w.exposure.1 - walking) * e
+            }
+            cameraNode.camera?.focusDistance = w.focus.0 + (w.focus.1 - w.focus.0) * k
+            cameraNode.camera?.fStop = w.fStop.0 + (w.fStop.1 - w.fStop.0) * k
+            cameraNode.camera?.motionBlurIntensity = 0.12
+            if time >= w.end { walk = nil; walkRoll = 0; cameraNode.camera?.motionBlurIntensity = 0.35 }
+        }
         pulse += (pulseTarget - pulse) * min(1, dt * 16)
         let p = party
 
         // The camera breathes a little in the room; it holds still at the TV and the amp.
-        sway += ((spot == .room ? 1 : 0) - sway) * min(1, dt * 3)
+        sway += ((spot == .room && walk == nil ? 1 : 0) - sway) * min(1, dt * 3)
         let a = sway * 0.0032
         let pitch = sin(time * 0.31) * 0.7 + sin(time * 0.83 + 1) * 0.3
         let yaw = sin(time * 0.23 + 2) * 0.8 + sin(time * 0.71) * 0.2
-        cameraNode.eulerAngles = SCNVector3(a * pitch, a * yaw, a * 0.4 * sin(time * 0.19 + 4))
+        cameraNode.eulerAngles = SCNVector3(a * pitch, a * yaw, a * 0.4 * sin(time * 0.19 + 4) + Double(walkRoll))
 
         switch tvState {
         case .off:
@@ -301,7 +515,7 @@ final class LivingRoomScene: NSObject {
         partyRig.eulerAngles.y = CGFloat(fmod(time * (0.1 + 0.22 * p), 2 * .pi))
         for (index, light) in partyLights.enumerated() {
             let wobble = 0.9 + 0.1 * sin(time * (1.1 + Double(index) * 0.3))
-            light.light?.intensity = CGFloat(260 * (0.08 + 0.92 * p) * wobble)
+            light.light?.intensity = CGFloat(380 * (0.08 + 0.92 * p) * wobble)
         }
         partyBall.emission.intensity = CGFloat(0.1 + 0.5 * p)
 
@@ -315,22 +529,18 @@ final class LivingRoomScene: NSObject {
         let swap = 0.5 + 0.5 * sin(time * 0.13)
         if p > 0.01 {
             let pink = (r: 0.34, g: 0.12, b: 0.2), teal = (r: 0.08, g: 0.26, b: 0.27)
-            scene.fogColor = NSColor(red: pink.r + (teal.r - pink.r) * swap, green: pink.g + (teal.g - pink.g) * swap,
-                                     blue: pink.b + (teal.b - pink.b) * swap, alpha: 1)
-            scene.fogEndDistance = CGFloat(7.5 + 300 * pow(1 - p, 3))
+            scene.fogColor = NSColor(red: (pink.r + (teal.r - pink.r) * swap) * 0.6, green: (pink.g + (teal.g - pink.g) * swap) * 0.6,
+                                     blue: (pink.b + (teal.b - pink.b) * swap) * 0.6, alpha: 1)
+            scene.fogEndDistance = CGFloat(16 + 300 * pow(1 - p, 3))
         } else {
             scene.fogEndDistance = 1000
         }
         for (index, haze) in hazeLights.enumerated() {
             let breathe = 0.85 + 0.15 * sin(time * 0.7 + Double(index) * 2)
             let side = index == 0 ? 1 - swap * 0.6 : 0.4 + swap * 0.6
-            haze.light?.intensity = CGFloat(120 * p * breathe * side)
+            haze.light?.intensity = CGFloat(300 * p * breathe * side)
         }
 
-        // The LED sign's words scroll right to left.
-        let scroll = fmod(time * 0.045, 1)
-        ledSign.emission.contentsTransform = SCNMatrix4Mult(SCNMatrix4MakeScale(CGFloat(ledShown), 1, 1),
-                                                            SCNMatrix4MakeTranslation(CGFloat(scroll), 0, 0))
 
         for woofer in woofers {
             woofer.scale.z = CGFloat(1 + pulse * 1.8 + p * 0.3 * max(0, sin(time * 12.6)))
@@ -369,6 +579,11 @@ final class LivingRoomScene: NSObject {
     /// Finds where the screen and the song machine's front landed in the last picture and tells
     /// `onScreenRect` and `onMachineRect`. Call after drawing.
     func publishScreenRect(_ renderer: SCNSceneRenderer, renderSize: CGSize) {
+        let arrival: RoomSpot? = walk == nil ? spot : nil
+        if lastArrival != .some(arrival) {
+            lastArrival = .some(arrival)
+            DispatchQueue.main.async { [weak self] in self?.onArrival?(arrival) }
+        }
         let size = viewSize
         guard size.width > 0, size.height > 0, renderSize.width > 0 else { return }
         var rect: CGRect?
@@ -422,7 +637,7 @@ final class LivingRoomScene: NSObject {
     private func build() {
         scene.background.contents = NSColor.black
         scene.lightingEnvironment.contents = RoomTextures.environment()
-        scene.lightingEnvironment.intensity = 0.2
+        scene.lightingEnvironment.intensity = 0.45
 
         buildCamera()
         buildShell()
@@ -1236,7 +1451,7 @@ final class LivingRoomScene: NSObject {
         let fill = SCNLight()
         fill.type = .ambient
         fill.color = NSColor(red: 0.62, green: 0.5, blue: 0.4, alpha: 1)
-        fill.intensity = 3
+        fill.intensity = 9
         ambient.light = fill
         add(ambient)
 
@@ -1395,10 +1610,13 @@ final class LivingRoomScene: NSObject {
         ballGeometry.firstMaterial = partyBall
         partyRig.simdPosition = mount
         partyRig.addChildNode(SCNNode(geometry: ballGeometry))
+        let dotColors: [NSColor] = [NSColor(red: 1, green: 0.28, blue: 0.22, alpha: 1), NSColor(red: 0.35, green: 1, blue: 0.45, alpha: 1),
+                                    NSColor(red: 0.35, green: 0.5, blue: 1, alpha: 1), NSColor(red: 1, green: 0.72, blue: 0.25, alpha: 1),
+                                    NSColor(red: 1, green: 0.32, blue: 0.85, alpha: 1)]
         for index in 0..<5 {
             let light = SCNLight()
             light.type = .spot
-            light.color = NSColor(red: 1, green: 0.88, blue: 0.7, alpha: 1)
+            light.color = dotColors[index]
             light.intensity = 0
             light.spotInnerAngle = 25
             light.spotOuterAngle = 70
@@ -1421,8 +1639,8 @@ final class LivingRoomScene: NSObject {
             light.type = .spot
             light.color = color
             light.intensity = 0
-            light.spotInnerAngle = 35
-            light.spotOuterAngle = 95
+            light.spotInnerAngle = 10
+            light.spotOuterAngle = 42
             light.attenuationStartDistance = 1
             light.attenuationEndDistance = 9
             let node = SCNNode()
@@ -1436,22 +1654,6 @@ final class LivingRoomScene: NSObject {
         scene.fogEndDistance = 1000
         scene.fogDensityExponent = 1.4
 
-        // A red LED sign on the wall above the TV, its words scrolling: welcome, sing your heart out.
-        let housing = matte(NSColor(white: 0.04, alpha: 1), rough: 0.45)
-        add(box(0.74, 0.12, 0.04, chamfer: 0.008, housing), at: (Double(Self.screenCenter.x), 1.42, Self.back + 0.02))
-        ledSign.lightingModel = .constant
-        ledSign.diffuse.contents = NSColor.black
-        let words = RoomTextures.ledMarquee()
-        ledSign.emission.contents = words
-        // Letters as tall as the sign: it shows a stretch of the words as wide as it is, in the words' own proportions.
-        ledShown = min(1, 64 * (0.7 / 0.085) / Double(words.width))
-        ledSign.emission.wrapS = .repeat
-        ledSign.emission.intensity = 1.2
-        ledSign.emission.minificationFilter = .linear
-        ledSign.emission.mipFilter = .linear
-        let face = plane(0.7, 0.085, ledSign)
-        face.castsShadow = false
-        add(face, at: (Double(Self.screenCenter.x), 1.42, Self.back + 0.0405))
     }
 
     /// A thin rod (a wire or a string) from one point to another.

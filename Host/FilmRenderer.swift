@@ -8,18 +8,18 @@ struct FilmLookSettings {
     /// The room is drawn at this many pixels per point, then blown up: lower is softer.
     var renderScale: CGFloat = 0.85
     /// Film grain, and how big a grain is in points.
-    var grain: Float = 0.085
+    var grain: Float = 0.04
     var grainSize: Float = 1.15
     /// A red-orange glow that bleeds out around bright lights, like on film.
-    var halation: Float = 0.55
+    var halation: Float = 0.3
     /// Extra blur on top of the low resolution.
-    var softness: Float = 0.45
+    var softness: Float = 0.2
     var vignette: Float = 0.42
     /// Colors split a little at the edges, like a cheap lens.
-    var fringe: Float = 0.9
-    var saturation: Float = 0.82
+    var fringe: Float = 0.35
+    var saturation: Float = 1.08
     /// The film's frame wobbles a little from frame to frame, in points.
-    var weave: Float = 0.35
+    var weave: Float = 0.15
     /// The whole picture breathes a little brighter and darker.
     var flicker: Float = 0.018
 }
@@ -240,7 +240,7 @@ final class FilmRenderer {
         float shadow = 1.0 - smoothstep(0.0, 0.45, luma);
         float light = smoothstep(0.45, 1.0, luma);
         g += shadow * float3(0.014, 0.004, -0.010) + light * float3(0.032, 0.012, -0.028);
-        g = float3(0.058, 0.040, 0.026) + g * (1.0 - 0.06);
+        g = float3(0.022, 0.016, 0.012) + g * (1.0 - 0.025);
 
         // Vignette.
         float2 e = d * float2(1.0, 0.82);

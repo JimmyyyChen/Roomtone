@@ -14,11 +14,15 @@ final class LivingRoomModel: ObservableObject {
         let scene = LivingRoomScene()
         scene.onScreenRect = { [weak self] rect in self?.screenMoved(rect) }
         scene.onMachineRect = { [weak self] rect in self?.machine = rect }
+        scene.onArrival = { [weak self] spot in self?.arrived = spot }
         return scene
     }()
     /// The muted player whose picture shows on the TV for saved videos. It follows the song's sound.
     let video = LocalVideoView.Coordinator()
     @Published private(set) var spot = RoomSpot.room
+    /// The spot the camera has walked to and stopped at; nil while it walks. The amp's panel and the room's
+    /// movie bars wait for it.
+    @Published private(set) var arrived: RoomSpot? = .room
     /// Where the TV's screen is in the view while it faces the camera.
     @Published private(set) var screen: CGRect?
     /// Where the song machine's front is in the view while the camera is at the TV.
@@ -47,7 +51,7 @@ final class LivingRoomModel: ObservableObject {
 
     func go(_ next: RoomSpot) {
         spot = next
-        if photos == nil { scene.go(to: next, animated: true) }
+        if photos == nil { scene.go(to: next, animated: true) } else { arrived = next }
     }
 
     /// Opens a page of the song book, on the TV.
@@ -148,7 +152,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         GeometryReader { proxy in
             let size = proxy.size
             // Wide movie bars while looking at the room; they open up when the camera reaches the TV.
-            let bar = model.spot == .room ? max(0, (size.height - size.width / 2.1) / 2) : 0
+            let bar = model.spot == .room && model.arrived == .room ? max(0, (size.height - size.width / 2.1) / 2) : 0
             ZStack(alignment: .topLeading) {
                 if let photos = model.photos {
                     PhotoRoomCanvasView(model: model, photos: photos, tv: tv, playing: isPlaying, levels: levels,
@@ -354,11 +358,11 @@ struct LivingRoomStage<Player: View, Book: View>: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if model.spot == .speaker {
+                if model.spot == .speaker && model.arrived == .speaker {
                     knobReadout
                         .padding(.bottom, 16)
                 }
-                if model.spot == .room {
+                if model.spot == .room && model.arrived == .room {
                     // In the movie bar under the room: what can be clicked.
                     Text("點電視或點歌機唱歌 · 點擴大機調麥克風 · 桌上有點歌本    Click the TV, the amp, or the song book")
                         .font(.system(size: 11, weight: .medium))
@@ -371,7 +375,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
             }
             .frame(width: size.width, height: size.height)
 
-            if model.spot == .speaker {
+            if model.spot == .speaker && model.arrived == .speaker {
                 AmpFaceplate(room: room, pairingCode: pairingCode)
                     .fixedSize()
                     .scaleEffect(min(1, (size.height - 120) / 560), anchor: .topTrailing)
@@ -382,6 +386,7 @@ struct LivingRoomStage<Player: View, Book: View>: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: model.spot)
+        .animation(.easeInOut(duration: 0.25), value: model.arrived)
     }
 
     /// Keys that work from anywhere: ⌘F for the song book, ⌘1 to ⌘3 for the room, the TV and the amp.
