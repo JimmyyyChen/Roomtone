@@ -25,8 +25,7 @@ struct CordedMicView: View {
             let width = proxy.size.width
             let height = proxy.size.height
             ZStack(alignment: .top) {
-                MicModelView(on: on, live: client.state == .live, level: level,
-                             tiltX: tilt.x, tiltY: tilt.y, toggle: set)
+                model
                     .accessibilityElement()
                     .accessibilityLabel(tr("麥克風開關", "Microphone switch"))
                     .accessibilityValue(on ? tr("開", "On") : tr("關", "Off"))
@@ -54,6 +53,24 @@ struct CordedMicView: View {
         }
         .background(MicColor.night.ignoresSafeArea())
         .statusBarHidden()
+    }
+
+    @ViewBuilder
+    private var model: some View {
+        #if ROOMTONE_DEMO
+        if ProcessInfo.processInfo.arguments.contains("-RoomtoneDemoSing") {
+            // Screenshots only: a voice that swells and fades, so the glow shows without a real mic.
+            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let voice = max(0, 0.55 + 0.35 * sin(t * 2.1) + 0.15 * sin(t * 7.3))
+                MicModelView(on: true, live: true, level: min(1, voice), tiltX: tilt.x, tiltY: tilt.y, toggle: set)
+            }
+        } else {
+            MicModelView(on: on, live: client.state == .live, level: level, tiltX: tilt.x, tiltY: tilt.y, toggle: set)
+        }
+        #else
+        MicModelView(on: on, live: client.state == .live, level: level, tiltX: tilt.x, tiltY: tilt.y, toggle: set)
+        #endif
     }
 
     private func backdrop(ball: CGFloat) -> some View {
@@ -274,7 +291,7 @@ final class MicRig: NSObject {
     private func build() {
         scene.background.contents = nil
         scene.lightingEnvironment.contents = Self.roomEnvironment()
-        scene.lightingEnvironment.intensity = 1.5
+        scene.lightingEnvironment.intensity = 1.8
 
         let cam = SCNCamera()
         cam.projectionDirection = .horizontal
@@ -296,9 +313,9 @@ final class MicRig: NSObject {
         // A warm lamp up front on the left, and the party lights behind.
         light(.directional, color: UIColor(red: 1, green: 0.84, blue: 0.66, alpha: 1), intensity: 900,
               angles: SCNVector3(-0.55, -0.6, 0))
-        light(.directional, color: UIColor(red: 1, green: 0.42, blue: 0.66, alpha: 1), intensity: 700,
+        light(.directional, color: UIColor(red: 1, green: 0.42, blue: 0.66, alpha: 1), intensity: 260,
               angles: SCNVector3(-0.2, 2.5, 0))
-        light(.directional, color: UIColor(red: 0.36, green: 0.86, blue: 0.95, alpha: 1), intensity: 600,
+        light(.directional, color: UIColor(red: 0.36, green: 0.86, blue: 0.95, alpha: 1), intensity: 260,
               angles: SCNVector3(0.1, -2.4, 0))
 
         mic.eulerAngles = SCNVector3(0.1, 0.32, 0)
@@ -351,7 +368,7 @@ final class MicRig: NSObject {
             property.contents = image
             property.wrapS = .repeat
             property.wrapT = .repeat
-            property.contentsTransform = SCNMatrix4MakeScale(34, 17, 1)
+            property.contentsTransform = SCNMatrix4MakeScale(28, 14, 1)
             property.mipFilter = .linear
             property.minificationFilter = .linear
             property.maxAnisotropy = 8
@@ -585,7 +602,6 @@ final class MicRig: NSObject {
 
     @objc func tapped(_ gesture: UITapGestureRecognizer) {
         guard let view = gesture.view as? SCNView else { return }
-        print("MICTAP", gesture.location(in: view), hit(gesture.location(in: view), in: view) ?? "nil", view.bounds)
         switch hit(gesture.location(in: view), in: view) {
         case "head", "switch": toggle?(!on)
         default: break
@@ -734,9 +750,9 @@ final class MicRig: NSObject {
                 s.draw(at: CGPoint(x: point.x - b.width / 2, y: point.y - b.height / 2))
             }
             let condensed = UIFont.systemFont(ofSize: 30, weight: .heavy, width: .condensed)
-            text(tr("開 ON", "ON"), condensed, at: CGPoint(x: front + 78, y: y(switchY + 0.42)),
+            text(tr("開 ON", "ON"), condensed, at: CGPoint(x: front + 64, y: y(switchY + 0.42)),
                  color: UIColor(red: 1, green: 0.7, blue: 0.36, alpha: 1))
-            text(tr("關 OFF", "OFF"), condensed, at: CGPoint(x: front + 82, y: y(switchY - 0.42)))
+            text(tr("關 OFF", "OFF"), condensed, at: CGPoint(x: front + 68, y: y(switchY - 0.42)))
             let serif = UIFont(descriptor: UIFont.systemFont(ofSize: 46, weight: .semibold).fontDescriptor
                 .withDesign(.serif)!.withSymbolicTraits(.traitItalic)!, size: 46)
             text("Roomtone", serif, at: CGPoint(x: front, y: y(switchY - 1.45)))

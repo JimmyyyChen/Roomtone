@@ -71,19 +71,21 @@ struct RemoteView: View {
         }
     }
 
+    /// The remote fills the whole phone screen, edge to edge: the phone is the remote.
     private var remote: some View {
-        GeometryReader { proxy in
-            // Laid out at 390 points wide, then scaled to fit any iPhone.
-            let scale = min(proxy.size.width / 390, proxy.size.height / 780)
-            let height = proxy.size.height / scale
-            TiltStage(degrees: 4) {
-                face(height: height)
+        GeometryReader { safe in
+            let insets = safe.safeAreaInsets
+            GeometryReader { proxy in
+                // Laid out at 390 points wide, then scaled to fit any iPhone.
+                let scale = proxy.size.width / 390
+                let height = proxy.size.height / scale
+                face(height: height, top: insets.top / scale, bottom: insets.bottom / scale)
                     .frame(width: 390, height: height)
                     .scaleEffect(scale)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .ignoresSafeArea()
         }
-        .ignoresSafeArea(.keyboard)
     }
 
     private var pairing: some View {
@@ -153,45 +155,52 @@ struct RemoteView: View {
 
     // MARK: - The remote's face
 
-    private func face(height: CGFloat) -> some View {
+    /// The top is a brushed-metal plate with the green screen, like the song machine's front;
+    /// below it the keys sit in matte plastic.
+    private func face(height: CGFloat, top: CGFloat, bottom: CGFloat) -> some View {
         VStack(spacing: 0) {
-            topCap.frame(height: 50)
-            lcd
-                .frame(maxHeight: .infinity)
-                .padding(.top, 2)
-            deviceKeys.padding(.top, 14)
-            playbackKeys.padding(.top, 12)
-            auxiliaryKeys.padding(.vertical, 12)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 4)
-        .background {
-            ZStack {
-                BodyEdge(radius: 44)
-                PlasticBody()
-                    .clipShape(RoundedRectangle(cornerRadius: 44))
-                RoundedRectangle(cornerRadius: 44)
-                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.04), .black.opacity(0.4)],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 1.5)
+            VStack(spacing: 0) {
+                topCap.frame(height: 46)
+                lcd.frame(maxHeight: .infinity)
             }
+            .padding(.top, max(top - 6, 8))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+            .background(BrushedPlate())
+            .overlay(alignment: .bottomLeading) { Screw().padding(.leading, 5).padding(.bottom, 4) }
+            .overlay(alignment: .bottomTrailing) { Screw().padding(.trailing, 5).padding(.bottom, 4) }
+            .overlay(alignment: .bottom) { PlateSeam() }
+            VStack(spacing: 0) {
+                deviceKeys.padding(.top, 22)
+                playbackKeys.padding(.top, 16)
+                auxiliaryKeys.padding(.top, 16)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, max(bottom, 12))
         }
-        .overlay {
-            Sheen().clipShape(RoundedRectangle(cornerRadius: 44))
-        }
-        .overlay { PartyRim(radius: 44) }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 10)
+        .frame(height: height)
+        .background(PlasticBody())
+        .overlay { Sheen(strength: 0.1) }
+        .overlay { ScreenRim() }
     }
 
     private var topCap: some View {
         ZStack {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Roomtone")
-                    .font(.system(size: 19, weight: .semibold, design: .serif))
-                    .italic()
-                    .foregroundStyle(LinearGradient(colors: [Color(white: 0.92), Color(white: 0.62)],
-                                                    startPoint: .top, endPoint: .bottom))
-                RainbowStripe().padding(.leading, 2)
+            HStack(alignment: .center) {
+                // Printed like the song machine: ROOMTONE · KTV-2000 · 遙控器.
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text("ROOMTONE").font(.system(size: 14, weight: .black)).tracking(2)
+                        Text("KTV-2000").font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    }
+                    HStack(spacing: 5) {
+                        RainbowStripe()
+                        Text(tr("點歌遙控器", "KARAOKE REMOTE")).font(.system(size: 8.5, weight: .heavy)).tracking(1)
+                    }
+                }
+                .foregroundStyle(RemoteColor.silver)
+                .shadow(color: .black.opacity(0.6), radius: 0, y: -0.7)
+                .accessibilityElement(children: .combine)
                 Spacer()
                 if paired { leaveKey }
                 LanguageSwitch()
@@ -870,10 +879,10 @@ struct RemoteView: View {
 
     private var deviceKeys: some View {
         HStack(spacing: 9) {
-            deviceKey("Songs", "點歌", icon: "magnifyingglass", on: model.mode == .search, lamp: RemoteColor.amber) { setMode(.search) }
-            deviceKey("Queue", "待播", icon: "list.bullet", on: model.mode == .upNext, lamp: RemoteColor.amber) { setMode(.upNext) }
-            deviceKey("Playback", "播放", icon: "play.rectangle", on: model.mode == .player, lamp: RemoteColor.amber) { setMode(.player) }
-            deviceKey("Sound", "音效", icon: "slider.vertical.3", on: model.mode == .sound, lamp: RemoteColor.amber) { setMode(.sound) }
+            deviceKey("Songs", "點歌", icon: "magnifyingglass", on: model.mode == .search, color: RemoteColor.keyAmber) { setMode(.search) }
+            deviceKey("Queue", "待播", icon: "list.bullet", on: model.mode == .upNext, color: RemoteColor.keyAmber) { setMode(.upNext) }
+            deviceKey("Playback", "播放", icon: "play.rectangle", on: model.mode == .player, color: RemoteColor.keyGrey) { setMode(.player) }
+            deviceKey("Sound", "音效", icon: "slider.vertical.3", on: model.mode == .sound, color: RemoteColor.keyGrey) { setMode(.sound) }
         }
     }
 
@@ -882,7 +891,7 @@ struct RemoteView: View {
     private var micKey: some View {
         let live = client.state == .live
         let macMuted = client.mixer?.muted == true
-        let side: CGFloat = 66
+        let side: CGFloat = 74
         let status = macMuted ? tr("Mac 已靜音", "Mac muted")
             : live ? tr("收音中", "On air") : tr("未開麥", "Mic off")
         return VStack(spacing: 7) {
@@ -901,8 +910,8 @@ struct RemoteView: View {
                     Text(tr("麥克風", "MIC")).font(RemoteFont.key(11)).lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
-            .buttonStyle(RubberKey(color: live ? Color(red: 0.80, green: 0.24, blue: 0.20) : Color(red: 0.50, green: 0.16, blue: 0.16),
-                                   radius: side / 2, depth: 5))
+            .buttonStyle(RubberKey(color: live ? Color(red: 0.80, green: 0.24, blue: 0.20) : RemoteColor.keyRed,
+                                   radius: side / 2, depth: 7))
             .frame(width: side, height: side)
             .background {
                 // A chrome ring, like the head of a KTV mic.
@@ -918,24 +927,22 @@ struct RemoteView: View {
         }
     }
 
-    private func deviceKey(_ name: String, _ chinese: String, icon: String, on: Bool, lamp: Color,
+    private func deviceKey(_ name: String, _ chinese: String, icon: String, on: Bool, color: Color,
                            action: @escaping () -> Void) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             Circle()
-                .fill(on ? lamp : Color.black.opacity(0.55))
-                .frame(width: 5, height: 5)
-                .shadow(color: on ? lamp : .clear, radius: 3)
+                .fill(on ? RemoteColor.lampRed : Color(red: 0.22, green: 0.05, blue: 0.04))
+                .overlay(Circle().strokeBorder(.black.opacity(0.5), lineWidth: 0.5))
+                .frame(width: 6, height: 6)
+                .shadow(color: on ? RemoteColor.lampRed : .clear, radius: 4)
             Button(action: action) {
-                HStack(spacing: 3) {
-                    // A key with no words is the ⋯ (More) key, so its dots are bigger.
-                    Image(systemName: icon).font(.system(size: chinese.isEmpty ? 16 : 9.5, weight: .heavy))
-                    if !chinese.isEmpty {
-                        Text(tr(chinese, name)).font(RemoteFont.key(12)).lineLimit(1).minimumScaleFactor(0.8)
-                    }
+                VStack(spacing: 2) {
+                    Image(systemName: icon).font(.system(size: 13, weight: .heavy))
+                    Text(tr(chinese, name)).font(RemoteFont.key(13)).lineLimit(1).minimumScaleFactor(0.75)
                 }
             }
-            .buttonStyle(RubberKey(radius: 13))
-            .frame(height: 42)
+            .buttonStyle(RubberKey(color: color, radius: 10))
+            .frame(height: 50)
             .accessibilityLabel(tr(chinese, name))
             .accessibilityAddTraits(on ? .isSelected : [])
         }
@@ -961,10 +968,10 @@ struct RemoteView: View {
                 withAnimation(.easeOut(duration: 0.2)) { CheersCenter.shared.raising = true }
             } label: {
                 Label(tr("乾杯", "Cheers"), systemImage: "mug.fill")
-                    .font(RemoteFont.key(12))
+                    .font(RemoteFont.key(13))
             }
-            .buttonStyle(RubberKey(radius: 10))
-            .frame(width: 85, height: 34)
+            .buttonStyle(RubberKey(color: RemoteColor.keyAmber, radius: 10))
+            .frame(width: 96, height: 44)
         }
         .padding(.top, 4)
     }
@@ -984,8 +991,8 @@ struct RemoteView: View {
             }
             .font(RemoteFont.key(13))
         }
-        .buttonStyle(RubberKey(radius: 13))
-        .frame(width: 92, height: 42)
+        .buttonStyle(RubberKey(color: RemoteColor.keyGreen, radius: 10))
+        .frame(width: 104, height: 46)
         .opacity(off ? 0.7 : 1)
         .overlay(alignment: .top) {
             HStack(spacing: 4) {
@@ -996,7 +1003,7 @@ struct RemoteView: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
             .frame(width: 110)
-            .offset(y: -17)
+            .offset(y: -18)
             .allowsHitTesting(false)
         }
         .accessibilityLabel(tr("原唱/伴唱", "Vocals or karaoke"))
@@ -1012,16 +1019,16 @@ struct RemoteView: View {
         } label: {
             Image(systemName: "power").font(.system(size: 12, weight: .heavy))
         }
-        .buttonStyle(RubberKey(color: RemoteColor.blue, radius: 14))
-        .frame(width: 30, height: 28)
+        .buttonStyle(RubberKey(color: RemoteColor.keyBlue, radius: 15, depth: 4))
+        .frame(width: 34, height: 30)
         .padding(.trailing, 8)
         .accessibilityLabel(tr("離開包廂", "Leave the room"))
     }
 
     private func smallKey(_ name: String, _ chinese: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(tr(chinese, name)).font(RemoteFont.key(13)) }
-            .buttonStyle(RubberKey(radius: 13))
-            .frame(width: 85, height: 34)
+        Button(action: action) { Text(tr(chinese, name)).font(RemoteFont.key(14)) }
+            .buttonStyle(RubberKey(color: RemoteColor.keyGrey, radius: 10))
+            .frame(width: 96, height: 44)
             .accessibilityLabel(tr(chinese, name))
     }
 
@@ -1035,8 +1042,8 @@ struct RemoteView: View {
                 Text(playing ? tr("暫停", "PAUSE") : tr("播放", "PLAY")).font(RemoteFont.key(13))
             }
         }
-        .buttonStyle(RubberKey(color: RemoteColor.yellow, radius: 12))
-        .frame(width: 98, height: 44)
+        .buttonStyle(RubberKey(color: RemoteColor.keyYellow, radius: 11, ink: RemoteColor.darkInk))
+        .frame(width: 104, height: 52)
         .opacity(state?.saved == true ? 1 : 0.55)
         .disabled(state?.saved != true)
         .accessibilityLabel(playing ? tr("暫停", "Pause") : tr("播放", "Play"))
@@ -1071,8 +1078,8 @@ struct RemoteView: View {
                 Text(shown ? tr("開", "ON") : tr("關", "OFF")).font(RemoteFont.key(11)).opacity(0.75)
             }
         }
-        .buttonStyle(RubberKey(radius: 12))
-        .frame(width: 98, height: 44)
+        .buttonStyle(RubberKey(color: RemoteColor.keyGrey, radius: 11))
+        .frame(width: 104, height: 52)
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
             lyricsHeld = true
             KeyFeel.switchClick()
@@ -1427,31 +1434,6 @@ private struct RainbowStripe: View {
     }
 }
 
-/// The room's colored lights caught along the remote's edge, slowly turning like KTV lights.
-private struct PartyRim: View {
-    let radius: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: still)) { context in
-            let turn = still ? 0 : context.date.timeIntervalSinceReferenceDate * 14
-            RoundedRectangle(cornerRadius: radius)
-                .strokeBorder(AngularGradient(colors: [Color(red: 1, green: 0.45, blue: 0.66), .clear,
-                                                       Color(red: 1, green: 0.72, blue: 0.35), .clear,
-                                                       Color(red: 0.42, green: 0.85, blue: 0.95), .clear,
-                                                       Color(red: 0.65, green: 0.45, blue: 1), .clear,
-                                                       Color(red: 1, green: 0.45, blue: 0.66)],
-                                              center: .center, angle: .degrees(turn)),
-                              lineWidth: 3)
-                .blur(radius: 1.5)
-                .opacity(0.75)
-        }
-        .blendMode(.screen)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
 enum RemoteColor {
     static let body = Color(red: 0.135, green: 0.13, blue: 0.14)
     static let bodyTop = Color(red: 0.205, green: 0.198, blue: 0.21)
@@ -1473,6 +1455,16 @@ enum RemoteColor {
     static let green = Color(red: 0.34, green: 0.60, blue: 0.46)
     static let yellow = Color(red: 0.86, green: 0.70, blue: 0.32)
     static let blue = Color(red: 0.33, green: 0.45, blue: 0.70)
+    /// The song machine's key colors, muted like old plastic.
+    static let keyGrey = Color(white: 0.31)
+    static let keyAmber = Color(red: 0.69, green: 0.46, blue: 0.27)
+    static let keyRed = Color(red: 0.55, green: 0.2, blue: 0.17)
+    static let keyYellow = Color(red: 0.76, green: 0.65, blue: 0.38)
+    static let keyGreen = Color(red: 0.3, green: 0.44, blue: 0.3)
+    static let keyBlue = Color(red: 0.28, green: 0.36, blue: 0.53)
+    static let darkInk = Color(white: 0.1)
+    static let lampRed = Color(red: 1, green: 0.25, blue: 0.15)
+    static let silver = Color(red: 0.8, green: 0.79, blue: 0.75)
 }
 
 enum RemoteFont {
@@ -1489,25 +1481,98 @@ enum RemoteFont {
     }
 }
 
-/// Matte charcoal plastic with a little speckle and soft edges.
+/// Matte charcoal plastic with a little speckle, for the keypad.
 private struct PlasticBody: View {
     var body: some View {
         ZStack {
-            LinearGradient(colors: [RemoteColor.bodyTop, RemoteColor.bodyBottom], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color(white: 0.16), Color(white: 0.12), Color(white: 0.09)], startPoint: .top, endPoint: .bottom)
             Canvas { context, size in
                 var seed: UInt64 = 0x9E37_79B9
                 func next() -> Double {
                     seed = seed &* 6364136223846793005 &+ 1442695040888963407
                     return Double(seed >> 33) / Double(1 << 31)
                 }
-                for _ in 0..<2600 {
+                for _ in 0..<3200 {
                     let rect = CGRect(x: next() * size.width, y: next() * size.height, width: 1, height: 1)
-                    context.fill(Path(rect), with: .color(.white.opacity(0.035 + next() * 0.03)))
+                    context.fill(Path(rect), with: .color(.white.opacity(0.03 + next() * 0.03)))
                 }
             }
-            LinearGradient(colors: [.white.opacity(0.06), .clear, .clear, .black.opacity(0.18)],
-                           startPoint: .leading, endPoint: .trailing)
         }
+    }
+}
+
+/// Brushed dark metal, like the song machine's faceplate: fine horizontal lines and a soft band of light
+/// that slides as the phone tilts.
+private struct BrushedPlate: View {
+    @ObservedObject private var tilt = Tilt.shared
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(white: 0.27), Color(white: 0.18), Color(white: 0.14)], startPoint: .top, endPoint: .bottom)
+            Canvas { context, size in
+                var seed: UInt64 = 7
+                var y: CGFloat = 0
+                while y < size.height {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let alpha = Double((seed >> 33) % 100) / 100 * 0.07
+                    let light = (seed >> 40) % 2 == 0
+                    context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.6)),
+                                 with: .color((light ? Color.white : Color.black).opacity(alpha)))
+                    y += 0.9
+                }
+            }
+            // The brushed lines catch light in a wide band, like real brushed aluminum.
+            LinearGradient(stops: [.init(color: .clear, location: 0),
+                                   .init(color: .white.opacity(0.09), location: 0.5),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: UnitPoint(x: 0.1 - tilt.x * 0.6, y: 0), endPoint: UnitPoint(x: 0.9 - tilt.x * 0.6, y: 0))
+                .blendMode(.screen)
+        }
+    }
+}
+
+/// Where the metal plate meets the plastic: a dark groove with a bright lip under it.
+private struct PlateSeam: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Color.black.opacity(0.75)).frame(height: 1.5)
+            Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
+        }
+        .shadow(color: .black.opacity(0.5), radius: 2, y: 2)
+        .allowsHitTesting(false)
+    }
+}
+
+/// A small Phillips screw.
+private struct Screw: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(RadialGradient(colors: [Color(white: 0.7), Color(white: 0.28)], center: UnitPoint(x: 0.35, y: 0.3),
+                                         startRadius: 0, endRadius: 6))
+            Rectangle().fill(Color.black.opacity(0.6)).frame(width: 5.5, height: 1.1)
+            Rectangle().fill(Color.black.opacity(0.6)).frame(width: 1.1, height: 5.5)
+        }
+        .frame(width: 8, height: 8)
+        .rotationEffect(.degrees(28))
+        .shadow(color: .black.opacity(0.6), radius: 0.5, y: 0.6)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The remote's molded edge, following the phone's own rounded corners: lit along the top, dark at the bottom.
+private struct ScreenRim: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 54, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.04), .black.opacity(0.5)],
+                                             startPoint: .top, endPoint: .bottom), lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: 54, style: .continuous)
+                .stroke(Color.black.opacity(0.55), lineWidth: 10)
+                .blur(radius: 6)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 54, style: .continuous))
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
@@ -1577,62 +1642,94 @@ private struct PixelGrid: View {
     }
 }
 
-/// A raised rubber key. You see its side below it; pressing pushes it down into the body.
+/// A chunky plastic key, like the song machine's: it stands up off the body, so you see its side wall,
+/// and pressing pushes it down into its hole. Tilting the phone moves the light and the side you see.
 struct RubberKey: ButtonStyle {
     var color = RemoteColor.rubber
     var radius: CGFloat = 10
-    var depth: CGFloat = 4
+    var depth: CGFloat = 6
+    var ink = RemoteColor.keyText
 
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
-        let sink = pressed ? depth * 0.75 : 0
-        return configuration.label
-            .foregroundStyle(RemoteColor.keyText)
-            .shadow(color: .black.opacity(0.35), radius: 0, y: -0.6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                RaisedFace(color: color, radius: radius)
-            }
-            .offset(y: sink)
-            .background {
-                ZStack {
-                    // The hole in the body the key sits in, and the key's own side.
-                    RoundedRectangle(cornerRadius: radius + 1.5)
-                        .fill(Color.black.opacity(0.55))
-                        .padding(-1.5)
-                        .offset(y: depth * 0.5)
-                    RoundedRectangle(cornerRadius: radius)
-                        .fill(color.mix(with: .black, by: 0.55))
-                        .offset(y: depth)
+        KeyBody(configuration: configuration, color: color, radius: radius, depth: depth, ink: ink)
+    }
+
+    private struct KeyBody: View {
+        let configuration: Configuration
+        let color: Color
+        let radius: CGFloat
+        let depth: CGFloat
+        let ink: Color
+        @ObservedObject private var tilt = Tilt.shared
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            let sink = pressed ? depth * 0.8 : 0
+            let lean = CGFloat(tilt.x) * 1.6
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            let layers = Int(depth.rounded())
+            return configuration.label
+                .foregroundStyle(ink)
+                // Printed on: a faint dark line above the letters, like ink sitting in the plastic.
+                .shadow(color: .black.opacity(ink == RemoteColor.keyText ? 0.45 : 0.12), radius: 0, y: -0.7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { RaisedFace(color: color, radius: radius, pressed: pressed) }
+                .offset(x: pressed ? -lean * 0.5 : 0, y: sink)
+                .background {
+                    ZStack {
+                        // The hole in the body the key sits in.
+                        shape.fill(Color.black.opacity(0.7))
+                            .padding(-2.5)
+                            .offset(y: depth * 0.6)
+                            .blur(radius: 0.6)
+                        // The key's side wall, built up layer by layer so it looks solid.
+                        ForEach(1...max(1, layers), id: \.self) { index in
+                            let t = CGFloat(index) / CGFloat(max(1, layers))
+                            shape.fill(color.mix(with: .black, by: 0.42 + 0.2 * Double(t)))
+                                .offset(x: -lean * t, y: depth * t)
+                        }
+                    }
+                    .shadow(color: .black.opacity(pressed ? 0.3 : 0.65), radius: pressed ? 1.5 : 5,
+                            x: -lean * 2, y: pressed ? 1.5 : depth + 2)
                 }
-                .shadow(color: .black.opacity(pressed ? 0.25 : 0.55), radius: pressed ? 1 : 3, y: pressed ? 1 : 3)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: radius))
-            .animation(.easeOut(duration: 0.06), value: pressed)
-            .onChange(of: pressed) { _, down in if down { KeyFeel.key() } }
+                .contentShape(shape)
+                .animation(.easeOut(duration: 0.06), value: pressed)
+                .onChange(of: pressed) { _, down in if down { KeyFeel.key() } }
+        }
     }
 }
 
-/// The top of a rubber key: domed, lit from above.
+/// The top of a key: glossy molded plastic, lit from above, with a shine across its upper half.
 private struct RaisedFace: View {
     let color: Color
     let radius: CGFloat
+    var pressed = false
+    @ObservedObject private var tilt = Tilt.shared
 
     var body: some View {
-        RoundedRectangle(cornerRadius: radius)
-            .fill(LinearGradient(colors: [color.mix(with: .white, by: 0.16), color, color.mix(with: .black, by: 0.12)],
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return shape
+            .fill(LinearGradient(colors: [color.mix(with: .white, by: 0.2), color, color.mix(with: .black, by: 0.2)],
                                  startPoint: .top, endPoint: .bottom))
             .overlay {
-                RoundedRectangle(cornerRadius: radius)
-                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.02), .black.opacity(0.25)],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                // The glossy upper half, like the machine's keys.
+                shape.fill(LinearGradient(stops: [.init(color: .white.opacity(pressed ? 0.12 : 0.24), location: 0),
+                                                  .init(color: .white.opacity(0.05), location: 0.46),
+                                                  .init(color: .clear, location: 0.48)],
+                                          startPoint: .top, endPoint: .bottom))
+                    .padding(1.5)
             }
             .overlay {
-                // A soft round highlight, like light on a domed rubber top.
-                RoundedRectangle(cornerRadius: radius)
-                    .fill(RadialGradient(colors: [.white.opacity(0.12), .clear], center: UnitPoint(x: 0.4, y: 0.15),
-                                         startRadius: 0, endRadius: 40))
+                // A soft highlight that follows the light as the phone tilts.
+                shape.fill(RadialGradient(colors: [.white.opacity(0.16), .clear],
+                                          center: UnitPoint(x: 0.35 - tilt.x * 0.4, y: 0.12 - tilt.y * 0.2),
+                                          startRadius: 0, endRadius: 46))
             }
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.34), .white.opacity(0.03), .black.opacity(0.4)],
+                                                  startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            }
+            .overlay(shape.strokeBorder(.black.opacity(0.55), lineWidth: 0.5).padding(-0.5))
     }
 }
 

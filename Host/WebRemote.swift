@@ -334,24 +334,40 @@ if (location.hash) history.replaceState(null, "", location.pathname + location.s
   --body: #232124; --body2: #2f2c30; --rubber: #4c4a4e; --rubber2: #5a585c; --key: #eeeae1; --print: #dcd4c2;
   --lcd1: #c4d9ad; --lcd2: #8fbd9c; --ink: #0e2929; --orange: #d68045; --red: #c2546a; --green: #579975;
   --yellow: #dbb352; --blue: #5473b3; --led: #eb523d; --amber: #faad52;
+  /* The song machine's key colors, muted like old plastic. */
+  --k-grey: #4f4f4f; --k-amber: #b07545; --k-red: #8c332b; --k-yellow: #c2a661; --k-green: #4d704d; --k-blue: #485c87;
+  --silver: #ccc9bf; --lamp: #ff4026;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; background: #120f13; color: var(--key);
+html, body { margin: 0; color: var(--key);
   font: 15px/1.3 -apple-system, "PingFang TC", "Helvetica Neue", sans-serif; }
-body { padding: env(safe-area-inset-top) 10px calc(env(safe-area-inset-bottom) + 10px);
-  background: radial-gradient(circle at 20% 0%, #3a2030 0, transparent 40%),
-              radial-gradient(circle at 90% 30%, #1d3036 0, transparent 45%), #120f13; min-height: 100vh; }
-.remote { max-width: 460px; margin: 10px auto; padding: 14px 14px 18px; border-radius: 34px;
-  background: linear-gradient(#333034, #232124 30%, #1f1d20); box-shadow: 0 0 0 1.5px #ffffff14, 0 14px 40px #000a,
-  inset 0 1px 0 #ffffff22; }
+/* The page is the remote, edge to edge: brushed metal on top like the song machine, matte plastic keys below. */
+html { background: #151515; overflow-x: clip; }
+body { min-height: 100vh; min-height: 100dvh;
+  background: radial-gradient(#ffffff0a 0.6px, transparent 0.8px) 0 0 / 3px 3px,
+              radial-gradient(#ffffff07 0.6px, transparent 0.8px) 1.5px 1.5px / 4px 4px,
+              linear-gradient(#292929, #1e1e1e 40%, #171717); }
+.remote { --side: max(14px, calc((100vw - 560px) / 2)); min-height: 100vh; min-height: 100dvh;
+  padding: 0 var(--side) calc(env(safe-area-inset-bottom) + 18px); }
+.plate { position: relative; margin: 0 calc(-1 * var(--side)) 6px; padding: calc(env(safe-area-inset-top) + 10px) var(--side) 18px;
+  background: repeating-linear-gradient(0deg, #ffffff08 0 .6px, transparent .6px 1.4px, #0000000d 1.4px 2px),
+              linear-gradient(100deg, transparent 20%, #ffffff12 50%, transparent 80%),
+              linear-gradient(#454545, #2e2e2e 55%, #242424);
+  box-shadow: 0 1.5px 0 #000c, 0 2.5px 0 #ffffff1a, 0 6px 10px #0008; }
+.plate::before, .plate::after { content: ""; position: absolute; bottom: 6px; width: 9px; height: 9px; border-radius: 50%;
+  background: linear-gradient(#0009, #0009) center / 6px 1.2px no-repeat, linear-gradient(#0009, #0009) center / 1.2px 6px no-repeat,
+              radial-gradient(circle at 35% 30%, #b3b3b3, #474747 70%); transform: rotate(28deg); box-shadow: 0 .6px .5px #0009; }
+.plate::before { left: 8px; } .plate::after { right: 8px; }
 .top { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 10px; }
-.brand { font: italic 700 21px Georgia, serif; color: #cfc8b8; letter-spacing: .3px; }
-.brand small { font: 600 11px -apple-system, sans-serif; color: #9c9585; font-style: normal; margin-left: 6px; }
+.brand { font: 900 16px -apple-system, "Helvetica Neue", sans-serif; letter-spacing: 2.5px; color: var(--silver);
+  text-shadow: 0 -1px 0 #0009; line-height: 1.15; }
+.brand .model { font: 700 10px ui-monospace, Menlo, monospace; letter-spacing: 0; margin-left: 4px; }
+.brand small { display: block; font: 800 9.5px -apple-system, sans-serif; letter-spacing: 1.5px; color: #a9a597; }
 .ir { width: 22px; height: 10px; border-radius: 6px; background: #3b1415; box-shadow: inset 0 1px 2px #000; }
 .ir.on { background: var(--led); box-shadow: 0 0 8px var(--led); }
 .lcd { position: relative; border-radius: 9px; padding: 10px 11px 9px; color: var(--ink);
   background: linear-gradient(var(--lcd1), var(--lcd2)); box-shadow: 0 0 0 9px #161517, 0 0 0 10px #ffffff12,
-  inset 0 0 18px #0003; font-family: ui-monospace, "SF Mono", Menlo, monospace; margin: 10px 10px 18px;
+  inset 0 0 18px #0003; font-family: ui-monospace, "SF Mono", Menlo, monospace; margin: 10px 10px 4px;
   text-shadow: 1px 1px 0 #0e292930; }
 .lcd::after { content: ""; position: absolute; inset: 0; border-radius: 9px; pointer-events: none;
   background: repeating-linear-gradient(0deg, #0000 0 2px, #0e29290d 2px 3px); }
@@ -364,8 +380,8 @@ body { padding: env(safe-area-inset-top) 10px calc(env(safe-area-inset-bottom) +
 .next-line .name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 800; }
 .bar { height: 6px; border: 1.3px solid var(--ink); margin: 6px 0 4px; }
 .bar i { display: block; height: 100%; background: var(--ink); width: 0; }
-.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin: 16px 0 10px; }
-.tabs .key { font-size: 13px; }
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin: 26px 0 16px; }
+.tabs .key { font-size: 15px; min-height: 52px; }
 .search-results { max-height: min(43rem, 55dvh); overflow-y: auto; }
 .playback-controls { display: grid; gap: 16px; margin: 4px 0 16px; }
 .playback-controls .key { min-height: 44px; }
@@ -381,18 +397,29 @@ body { padding: env(safe-area-inset-top) 10px calc(env(safe-area-inset-bottom) +
   box-shadow: 0 0 0 1px #0e2929aa; filter: saturate(.85); }
 .sub { font-weight: 800; font-size: 11px; letter-spacing: .5px; padding: 8px 10px 2px; opacity: .7; }
 button { font: inherit; color: var(--key); border: 0; cursor: pointer; }
-.key { position: relative; border-radius: 12px; padding: 0 6px; min-height: 44px; font-weight: 800; font-size: 14px;
-  background: linear-gradient(var(--c2, var(--rubber2)), var(--c, var(--rubber)));
-  box-shadow: 0 4px 0 color-mix(in srgb, var(--c, var(--rubber)) 45%, #000), 0 6px 8px #0008, inset 0 1px 0 #ffffff30;
-  text-shadow: 0 -1px 0 #0006; transition: transform .05s, box-shadow .05s; }
-.key:active, .key.down { transform: translateY(3px);
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--c, var(--rubber)) 45%, #000), 0 2px 3px #0008, inset 0 1px 0 #ffffff20; }
+/* A chunky glossy key that stands up off the body: its side wall is stacked shadows, and pressing sinks it. */
+.key { --k: var(--k-grey); --side-c: color-mix(in srgb, var(--k) 48%, #000);
+  position: relative; border-radius: 11px; padding: 0 6px; min-height: 48px; font-weight: 800; font-size: 15px;
+  margin-bottom: 6px; color: var(--key);
+  background: linear-gradient(#ffffff3d 0, #ffffff0d 46%, transparent 48%) padding-box,
+              radial-gradient(circle at 35% 10%, #ffffff26, transparent 60%),
+              linear-gradient(color-mix(in srgb, var(--k) 78%, #fff), var(--k) 55%, color-mix(in srgb, var(--k) 80%, #000));
+  box-shadow: inset 0 1px 0 #ffffff55, inset 0 -1px 0 #0005, 0 0 0 .5px #0009,
+              0 1px 0 var(--side-c), 0 2px 0 var(--side-c), 0 3px 0 var(--side-c), 0 4px 0 var(--side-c),
+              0 5px 0 color-mix(in srgb, var(--k) 38%, #000), 0 6px 0 color-mix(in srgb, var(--k) 32%, #000),
+              0 7px 0 1.5px #000b, 0 10px 12px #000a;
+  text-shadow: 0 -1px 0 #0007; transition: transform .05s, box-shadow .05s; }
+.key:active, .key.down { transform: translateY(5px);
+  box-shadow: inset 0 1px 0 #ffffff30, inset 0 -1px 0 #0005, 0 0 0 .5px #0009,
+              0 1px 0 var(--side-c), 0 2px 0 1.5px #000b, 0 3px 4px #000a; }
 .key:disabled, .key.dim { opacity: .45; }
-.key.lit { --c: #6b6033; --c2: #8a7c44; }
-.lamp { position: absolute; top: -9px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: #0008; }
-.on .lamp { background: var(--amber); box-shadow: 0 0 5px var(--amber); }
-.orange { --c: #b8652f; --c2: var(--orange); } .red { --c: #9d3d50; --c2: var(--red); } .green { --c: #417a5b; --c2: var(--green); }
-.yellow { --c: #b08a35; --c2: var(--yellow); color: #fff; } .blue { --c: #3d5893; --c2: var(--blue); }
+.key.lit { box-shadow: inset 0 1px 0 #ffffff55, 0 0 0 .5px #0009, 0 1px 0 var(--side-c), 0 2px 0 var(--side-c), 0 3px 0 var(--side-c),
+  0 4px 0 var(--side-c), 0 5px 0 var(--side-c), 0 6px 0 var(--side-c), 0 7px 0 1.5px #000b, 0 0 14px color-mix(in srgb, var(--k) 70%, transparent); }
+.lamp { position: absolute; top: -12px; left: 50%; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%;
+  background: #3a0b07; box-shadow: 0 0 0 .5px #0008; }
+.on .lamp { background: var(--lamp); box-shadow: 0 0 6px var(--lamp); }
+.amber { --k: var(--k-amber); } .orange { --k: var(--k-amber); } .red { --k: var(--k-red); } .green { --k: var(--k-green); }
+.yellow { --k: var(--k-yellow); color: #1a1a1a; text-shadow: 0 1px 0 #fff4; } .blue { --k: var(--k-blue); }
 .grid { display: grid; gap: 10px; }
 .g3 { grid-template-columns: repeat(3, 1fr); } .g2 { grid-template-columns: repeat(2, 1fr); }
 .big { min-height: 64px; font-size: 20px; border-radius: 32px; }
@@ -430,8 +457,8 @@ input::placeholder { color: #0e292966; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast small { display: block; color: #ffeb4d; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .note { text-align: center; font-size: 12px; color: #9c9585; margin-top: 14px; }
-.stripe { height: 4px; border-radius: 2px; margin: 0 8px 12px; background: linear-gradient(90deg, #e06b6b, #e7a74f, #e5d35b, #67b37a, #5a8fd6, #9a6ad0); opacity: .8; }
-#raise-glass { margin-left: auto; margin-right: 12px; min-height: 38px; padding: 0 12px; color: #211b14; }
+.stripe { height: 4px; border-radius: 2px; margin: 0 8px 12px; background: linear-gradient(90deg, #e06b6b, #e7a74f, #e5d35b, #67b37a, #5a8fd6, #9a6ad0); opacity: .55; }
+#raise-glass { margin: 0 12px 4px auto; min-height: 38px; padding: 0 12px; }
 .cheers-dialog { color: var(--key); width: min(360px, calc(100% - 32px)); border: 1px solid #b8945488; border-radius: 16px;
   background: linear-gradient(155deg, #30241f, #15191b 55%, #111516); box-shadow: 0 16px 50px #000a; padding: 17px 18px 20px; text-align: center; }
 .cheers-dialog::backdrop { background: #080809d9; }
@@ -470,8 +497,9 @@ input::placeholder { color: #0e292966; }
 </head>
 <body>
 <div class="remote">
-  <div class="top"><div class="brand">Roomtone<small data-t="網頁遙控|Web remote"></small></div>
-    <button class="key yellow" id="raise-glass" data-t="乾杯|Cheers"></button><div class="ir" id="ir"></div></div>
+  <div class="plate">
+  <div class="top"><div class="brand">ROOMTONE<span class="model">KTV-2000</span><small data-t="點歌遙控器 · 網頁|KARAOKE REMOTE · WEB"></small></div>
+    <button class="key amber" id="raise-glass" data-t="乾杯|Cheers"></button><div class="ir" id="ir"></div></div>
   <div class="stripe"></div>
   <div class="lcd">
     <div class="row"><span class="tag" id="mode"></span><span id="status"></span></div>
@@ -485,9 +513,10 @@ input::placeholder { color: #0e292966; }
       <button class="mini alt" id="skip"></button>
     </div>
   </div>
+  </div>
   <div class="tabs">
-    <button class="key on" data-tab="songs"><span class="lamp"></span><span data-t="點歌|Songs"></span></button>
-    <button class="key" data-tab="queue"><span class="lamp"></span><span data-t="待播|Queue"></span></button>
+    <button class="key amber on" data-tab="songs"><span class="lamp"></span><span data-t="點歌|Songs"></span></button>
+    <button class="key amber" data-tab="queue"><span class="lamp"></span><span data-t="待播|Queue"></span></button>
     <button class="key" data-tab="more"><span class="lamp"></span><span data-t="播放|Playback"></span></button>
     <button class="key" data-tab="sound"><span class="lamp"></span><span data-t="音效|Sound"></span></button>
   </div>
@@ -495,7 +524,7 @@ input::placeholder { color: #0e292966; }
   <section id="more" class="hide">
     <div class="playback-controls">
       <div class="grid g2">
-        <button class="key vox" id="vocals"><span class="cap" id="vcap"></span><span id="vlabel"></span></button>
+        <button class="key green vox" id="vocals"><span class="cap" id="vcap"></span><span id="vlabel"></span></button>
         <button class="key" id="lyrics" data-c="lyrics"></button>
       </div>
     </div>
