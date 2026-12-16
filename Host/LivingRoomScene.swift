@@ -280,7 +280,7 @@ final class LivingRoomScene: NSObject {
             let bottom = Self.machineCenter.y - Self.machineSize.y / 2 - 0.045
             // Wide enough for the photo on the left and the QR stand on the right, whatever the window's shape.
             let fullAspect = Float(max(0.5, viewSize.width / max(1, viewSize.height)))
-            let height = max(top - bottom, Self.screenSize.x / aspect, 1.6 / fullAspect)
+            let height = max(top - bottom, Self.screenSize.x / aspect, 1.9 / fullAspect)
             let distance = height / (2 * tan(Self.fieldOfView / 2 * .pi / 180))
             // Centered on the TV, with the photo and the stand balanced on either side.
             let center = SIMD3<Float>(Self.screenCenter.x, (top + bottom) / 2, Self.screenCenter.z)
@@ -1023,7 +1023,7 @@ final class LivingRoomScene: NSObject {
         ]
         add(wireBundle(cables, radius: 0.0026, material: rubber))
         // Right of the TV, behind the mics, a little smaller than the one on the table. The photo balances it on the left.
-        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.49, 0.47, -2.36), yaw: -0.25, scale: 0.8)
+        buildJoinStand(tvJoinStand, face: tvJoinStandFace, at: (0.50, 0.47, -2.30), yaw: -0.25, scale: 0.8)
     }
 
     private func mic(at p: (Double, Double, Double), turn: Double) {
@@ -1111,11 +1111,11 @@ final class LivingRoomScene: NSObject {
         photo.addChildNode(frame)
         photo.addChildNode(at(plane(0.165, 0.11, matte(RoomTextures.photo(), rough: 0.3)), (0, 0, 0.0076)))
         photo.eulerAngles = SCNVector3(-0.18, 0.25, 0)
-        add(photo, at: (-0.78, 0.47 + 0.068, -2.33))
+        add(photo, at: (-0.84, 0.47 + 0.068, -2.18))
         for i in 0..<4 {
             let disc = box(0.14, 0.01, 0.125, matte(NSColor(white: i % 2 == 0 ? 0.08 : 0.75, alpha: 1), rough: 0.3))
             disc.eulerAngles.y = CGFloat(Double(i) * 0.07 - 0.1)
-            add(disc, at: (-0.99, 0.475 + Double(i) * 0.0105, -2.2))
+            add(disc, at: (-1.0, 0.475 + Double(i) * 0.0105, -2.36))
         }
     }
 
