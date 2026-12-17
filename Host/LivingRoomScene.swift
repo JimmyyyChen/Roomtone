@@ -411,6 +411,11 @@ final class LivingRoomScene: NSObject {
         named(hits) == "songbook"
     }
 
+    /// Whether the manual on the coffee table was hit.
+    func isManual(_ hits: [SCNHitTestResult]) -> Bool {
+        named(hits) == "manual"
+    }
+
     /// Whether a beer on the coffee table was hit: clicking one is a 乾杯.
     func isBeer(_ hits: [SCNHitTestResult]) -> Bool {
         named(hits) == "beer"
@@ -419,7 +424,7 @@ final class LivingRoomScene: NSObject {
     private func named(_ hits: [SCNHitTestResult]) -> String? {
         var node = hits.first?.node
         while let current = node {
-            if let name = current.name, name == "tv" || name == "speaker" || name == "songbook" || name == "beer" || name.hasPrefix("knob-") { return name }
+            if let name = current.name, name == "tv" || name == "speaker" || name == "songbook" || name == "manual" || name == "beer" || name.hasPrefix("knob-") { return name }
             node = current.parent
         }
         return nil
@@ -1331,6 +1336,7 @@ final class LivingRoomScene: NSObject {
         buildJoinStand(joinStand, face: joinStandFace, at: (x0 - 0.20, top, z0 - 0.24), yaw: 0.40)
         buildTeaTray(at: (x0 + 0.02, top, z0 - 0.10))
         buildSongBook(at: (x0 - 0.18, top, z0 + 0.065))
+        buildManual(at: (x0 - 0.43, top, z0 + 0.14))
         buildTableRemote(at: (x0 + 0.03, top, z0 + 0.09))
         buildTissues(at: (x0 + 0.29, top, z0 - 0.19))
         buildSnacks(at: (x0 + 0.245, top, z0 - 0.038))
@@ -1388,6 +1394,26 @@ final class LivingRoomScene: NSObject {
             songBook.addChildNode(at(box(0.195, 0.00035, 0.001, crease), (0.004, 0.007 + Double(n) * 0.003, 0.1346)))
         }
         add(songBook, at: center, euler: (0, -0.28, 0))
+    }
+
+    /// The thin booklet that came in the box with the machine. Click it to read how to connect a mic.
+    private func buildManual(at center: (Double, Double, Double)) {
+        let manual = SCNNode()
+        manual.name = "manual"
+        let cover = matte(RoomTextures.manualCover(), rough: 0.6)
+        let card = matte(NSColor(red: 0.50, green: 0.11, blue: 0.09, alpha: 1), rough: 0.7)
+        let paper = matte(NSColor(red: 0.86, green: 0.82, blue: 0.71, alpha: 1), rough: 0.9)
+        manual.addChildNode(at(box(0.148, 0.0015, 0.205, chamfer: 0.0006, card), (0, 0.00075, 0)))
+        manual.addChildNode(at(box(0.144, 0.004, 0.201, chamfer: 0.0006, paper), (0.001, 0.0035, 0)))
+        let top = SCNBox(width: 0.148, height: 0.0015, length: 0.205, chamferRadius: 0.0006)
+        top.materials = [card, card, card, card, cover, card]
+        manual.addChildNode(at(SCNNode(geometry: top), (0, 0.00625, 0)))
+        // Staples on the spine.
+        let steel = matte(NSColor(white: 0.7, alpha: 1), rough: 0.3)
+        for z in [-0.06, 0.06] {
+            manual.addChildNode(at(box(0.002, 0.0008, 0.014, steel), (-0.071, 0.0072, z)))
+        }
+        add(manual, at: center, euler: (0, 0.22, 0))
     }
 
     private func buildTableRemote(at center: (Double, Double, Double)) {
@@ -2547,6 +2573,22 @@ enum RoomTextures {
             draw(text("卡拉OK", heavy, NSColor(red: 1, green: 0.9, blue: 0.4, alpha: 1)), centeredAt: CGPoint(x: 150, y: 320))
             draw(text("點歌本", heavy, NSColor.white), centeredAt: CGPoint(x: 150, y: 200))
             draw(text("國語 · 台語 · 粵語 · 英文", font(["PingFangTC-Regular"], 20), NSColor(white: 0.95, alpha: 1)), centeredAt: CGPoint(x: 150, y: 120))
+        }
+    }
+
+    static func manualCover() -> CGImage {
+        make(300, 416) { context, size in
+            context.setFillColor(rgb(0.6, 0.12, 0.1))
+            context.fill(CGRect(origin: .zero, size: size))
+            let gold = NSColor(red: 0.96, green: 0.8, blue: 0.4, alpha: 1)
+            context.setStrokeColor(gold.cgColor)
+            context.setLineWidth(3)
+            context.stroke(CGRect(x: 16, y: 16, width: 268, height: 384))
+            draw(text("ROOMTONE", font(["Helvetica-Bold"], 34, weight: .heavy), gold, kern: 4), centeredAt: CGPoint(x: 150, y: 330))
+            draw(text("KTV-2000", font(["Menlo-Bold"], 20), gold), centeredAt: CGPoint(x: 150, y: 296))
+            draw(text("使用說明書", font(["PingFangTC-Semibold"], 46, weight: .heavy), gold), centeredAt: CGPoint(x: 150, y: 190))
+            draw(text("OWNER’S MANUAL", font(["Helvetica-Bold"], 20, weight: .bold), gold), centeredAt: CGPoint(x: 150, y: 140))
+            draw(text("怎麼連上麥克風", font(["PingFangTC-Regular"], 22), NSColor(white: 0.95, alpha: 1)), centeredAt: CGPoint(x: 150, y: 70))
         }
     }
 

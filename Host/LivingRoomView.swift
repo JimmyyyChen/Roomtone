@@ -75,6 +75,8 @@ final class LivingRoomModel: ObservableObject {
     /// The song book (點歌): My songs, a YouTube search and the songs in line, shown on the TV.
     @Published var bookOpen = false
     @Published var bookTab = SongBookTab.mine
+    /// The printed manual, open over the room.
+    @Published var manualOpen = false
     /// Where the screen was last seen, so a hidden YouTube player stays put and keeps playing.
     private(set) var lastScreen = CGRect(x: 0, y: 0, width: 320, height: 180)
     private var shown: LivingRoomTV?
@@ -332,7 +334,8 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                                          pairingCode: room.pairingCode, webAvailable: room.webRemoteURL != nil,
                                          chinese: AppLanguage.shared.chinese, showStandCode: !model.joinOpen,
                                          setLevel: { knob, value in room.setLevel(knob.control, value) },
-                                         tap: tapped, songBook: { model.openBook(.mine) }, escape: { tapped(nil) })
+                                         tap: tapped, songBook: { model.openBook(.mine) },
+                                         manual: { model.manualOpen = true }, escape: { tapped(nil) })
                 }
                 // Film: lift the blacks a little toward warm brown.
                 Color(red: 0.22, green: 0.13, blue: 0.08).opacity(0.05)
@@ -399,6 +402,9 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                         .transition(.opacity)
                 }
                 shortcuts
+                if model.manualOpen {
+                    ManualBook { model.manualOpen = false }
+                }
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.controlsShown)
             .frame(width: size.width, height: size.height)
@@ -764,6 +770,10 @@ struct LivingRoomStage<Player: View, Book: View, Idle: View>: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Palette.ink.opacity(0.8))
                 .multilineTextAlignment(.center)
+            viewButton(tr("說明書：怎麼連上", "Manual: how to connect"), icon: "book.closed") {
+                model.joinOpen = false
+                model.manualOpen = true
+            }
         }
         .padding(14)
         .frame(width: 320)
@@ -1177,6 +1187,7 @@ struct LivingRoomCanvasView: NSViewRepresentable {
     let setLevel: (SpeakerKnob, Double) -> Void
     let tap: (RoomSpot?) -> Void
     let songBook: () -> Void
+    let manual: () -> Void
     let escape: () -> Void
 
     func makeNSView(context: Context) -> FilmRoomView {
@@ -1192,6 +1203,7 @@ struct LivingRoomCanvasView: NSViewRepresentable {
         view.onKnob = setLevel
         view.onTap = tap
         view.onSongBook = songBook
+        view.onManual = manual
         view.onEscape = escape
         view.onTurning = { [model] knob in model.touch(knob) }
         model.scene.setKnobs(levels)

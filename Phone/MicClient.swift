@@ -42,6 +42,9 @@ final class MicClient: ObservableObject {
     @Published private(set) var permissionPending = false
     /// Finding the last room again by itself, after a lock, a relaunch or a dropped connection.
     @Published private(set) var reconnecting = false
+    /// Which mic this device is in the room (1 to 4), and how many are in, as the Mac last said.
+    @Published private(set) var micNumber: Int?
+    @Published private(set) var micsInRoom = 0
     private var busyRetries = 0
     @Published private(set) var mixer: MixerLevels?
     @Published private(set) var songs: KaraokeQueue?
@@ -352,6 +355,11 @@ final class MicClient: ObservableObject {
                     switch packet.kind {
                     case .welcome:
                         self.lastWelcome = ProcessInfo.processInfo.systemUptime
+                        if let payload = packet.songPayload,
+                           let welcome = try? JSONDecoder().decode(RoomWelcome.self, from: payload) {
+                            if self.micNumber != welcome.mic { self.micNumber = welcome.mic }
+                            if self.micsInRoom != welcome.mics { self.micsInRoom = welcome.mics }
+                        }
                         self.timeout?.cancel()
                         self.timeout = nil
                         if self.state == .connecting {
@@ -373,7 +381,8 @@ final class MicClient: ObservableObject {
                             }
                             return
                         }
-                        self.fail(tr("已有另一支 iPhone 連線。請先在 Mac 上中斷連線。", "Another iPhone has the mic. Disconnect it from the Mac and try again."))
+                        self.fail(tr("包廂的 \(RoomWelcome.maxMics) 支麥克風都有人在用。請先在 Mac 上中斷一支再試。",
+                                     "All \(RoomWelcome.maxMics) mics in the room are in use. Disconnect one on the Mac and try again."))
                         return
                     case .mixerSnapshot:
                         if let snapshot = packet.snapshot {
@@ -444,12 +453,28 @@ final class MicClient: ObservableObject {
             }
             return
         }
-        if let data = RoomPacket(state == .connecting ? .hello : .heartbeat, session: session).seal(with: ticket.key) {
+        let packet: RoomPacket? = if state == .connecting {
+            (try? JSONEncoder().encode(Self.hello)).map { RoomPacket(.hello, session: session, sequence: 0, songPayload: $0) }
+        } else {
+            RoomPacket(.heartbeat, session: session)
+        }
+        if let data = packet?.seal(with: ticket.key) {
             connection.send(content: data, completion: .idempotent)
         }
         sendPendingMixerEdit()
         sendPendingSong()
     }
+
+    /// Who this device is to the Mac: the same id every time, so it gets its mic number back.
+    private static let hello: RoomHello = {
+        let key = "RoomtoneDeviceID"
+        let id = UserDefaults.standard.string(forKey: key) ?? {
+            let fresh = UUID().uuidString
+            UserDefaults.standard.set(fresh, forKey: key)
+            return fresh
+        }()
+        return RoomHello(device: id, name: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
+    }()
 
     private func sendPendingMixerEdit() {
         guard let patch = remoteMixer.pending, let ticket, let connection else { return }
@@ -512,6 +537,8 @@ final class MicClient: ObservableObject {
         ticket = nil
         remoteMixer = RemoteMixer()
         mixer = nil
+        micNumber = nil
+        micsInRoom = 0
         songReceiver = SongQueueReceiver()
         libraryReceiver = SongLibraryReceiver()
         library = nil

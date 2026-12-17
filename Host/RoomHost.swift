@@ -12,8 +12,8 @@ final class RoomHost: ObservableObject {
         var label: String {
             switch self {
             case .starting: tr("正在開啟包廂", "Opening room")
-            case .waiting: tr("等待 iPhone", "Waiting for iPhone")
-            case .connected: tr("iPhone 已連線", "iPhone connected")
+            case .waiting: tr("等待麥克風", "Waiting for a mic")
+            case .connected: tr("麥克風已連線", "Mic connected")
             case .live: tr("收音中", "Mic live")
             case .failed: tr("無法開啟包廂", "Room unavailable")
             }
@@ -45,7 +45,19 @@ final class RoomHost: ObservableObject {
     }
 
     @Published private(set) var status = Status.starting
+    /// The loudest mic right now.
     @Published private(set) var peak: Double = 0
+    /// Every phone or iPad in the room, by mic number.
+    @Published private(set) var mics: [Mic] = []
+
+    struct Mic: Equatable, Identifiable {
+        /// 1 to `RoomWelcome.maxMics`.
+        let number: Int
+        let name: String
+        var live: Bool
+        var peak: Double
+        var id: Int { number }
+    }
     @Published private(set) var audioIssue: String?
     @Published private(set) var mixer = MixerLevels()
     @Published private(set) var songs = KaraokeQueue()
@@ -57,15 +69,12 @@ final class RoomHost: ObservableObject {
     private let audio = HostAudio()
     private var listener: NWListener?
     private var peers: [ObjectIdentifier: NWConnection] = [:]
-    private var activePeer: NWConnection?
-    private var session: UInt64?
-    private var lastSequence: UInt32?
+    /// The phones and iPads singing in the room, each on its own mic number and its own lane in the mix.
+    private var singers: [Singer] = []
+    /// The mic number each device had last, so it gets the same one back after a lock or a dropped connection.
+    private var rememberedMics: [String: Int] = [:]
     private var mixerRevision: UInt32 = 0
-    private var lastMixerEdit: UInt32 = 0
     private var songRevision: UInt32 = 0
-    private var lastSongEdit: UInt32 = 0
-    private var lastCheers: UInt32 = 0
-    private var phoneToast: UUID?
     private var toastObserver: AnyCancellable?
     /// My songs on this Mac, for the phone's song book.
     private var library: [LibrarySong] = []
@@ -75,7 +84,6 @@ final class RoomHost: ObservableObject {
     private var favoritesRevision: UInt32 = 0
     /// The room's Spotify app, for friends signing in on the phone or the web remote.
     private(set) var spotifyClientID: String?
-    private var heartbeats = 0
     /// Sings a song from My songs that the phone picked, by its `LibrarySong` id.
     var onPlaySaved: ((String) -> Void)?
     /// A remote key that works the song on stage: pause, key, vocals, lyrics and so on.
@@ -102,9 +110,6 @@ final class RoomHost: ObservableObject {
         clearNotice = clear
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: clear)
     }
-    private var lastSeen = 0.0
-    private var lastVoice = 0.0
-    private var lastMeter = 0.0
     private var lastOutputRetry = 0.0
     private var watchdog: DispatchSourceTimer?
 
@@ -137,8 +142,9 @@ final class RoomHost: ObservableObject {
         }
     }
 
-    func dropPhone() {
-        if let activePeer { close(activePeer) }
+    /// Lets every mic go, or only the one with this number.
+    func dropPhone(_ number: Int? = nil) {
+        for singer in singers where number == nil || singer.slot + 1 == number { close(singer.connection) }
     }
 
     func setLevel(_ control: MixerControl, _ level: Double) {
@@ -337,7 +343,7 @@ final class RoomHost: ObservableObject {
         connection.start(queue: .main)
         read(connection)
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak connection] in
-            guard let self, let connection, self.activePeer !== connection else { return }
+            guard let self, let connection, self.singer(for: connection) == nil else { return }
             self.close(connection)
         }
     }
@@ -356,91 +362,114 @@ final class RoomHost: ObservableObject {
         }
     }
 
+    private func singer(for connection: NWConnection) -> Singer? {
+        singers.first { $0.connection === connection }
+    }
+
+    /// The device's last mic number if it's free, else the lowest free one.
+    private func freeSlot(preferring wanted: Int?) -> Int? {
+        let taken = Set(singers.map(\.slot))
+        if let wanted, !taken.contains(wanted) { return wanted }
+        return (0..<RoomWelcome.maxMics).first { !taken.contains($0) }
+    }
+
     private func handle(_ packet: RoomPacket, from connection: NWConnection) {
         if packet.kind == .hello {
-            if let activePeer, activePeer !== connection {
+            if let singer = singer(for: connection) {
+                guard singer.session == packet.session else { return }
+                singer.lastSeen = uptime
+                sendWelcome(to: singer)
+                return
+            }
+            let hello = packet.songPayload.flatMap { try? JSONDecoder().decode(RoomHello.self, from: $0) }
+            let device = hello?.device ?? String(packet.session)
+            // The same phone back on a new connection: its old one is only a leftover.
+            for old in singers where old.device == device { close(old.connection) }
+            guard let slot = freeSlot(preferring: rememberedMics[device]) else {
                 send(.busy, to: connection, session: packet.session, closeAfterSend: true)
                 return
             }
-            if session != packet.session {
-                session = packet.session
-                lastSequence = nil
-                lastMixerEdit = 0
-                lastSongEdit = 0
-                lastCheers = 0
-                phoneToast = nil
-                activePeer = connection
-                status = .connected
-            }
-            lastSeen = uptime
-            send(.welcome, to: connection, session: packet.session)
-            sendMixerSnapshot()
-            sendSongs()
-            sendLibrary()
-            sendFavorites()
-            sendPlayerState()
-            sendLyrics()
+            let singer = Singer(connection: connection, session: packet.session, device: device,
+                                name: hello?.name ?? "iPhone", slot: slot)
+            singer.lastSeen = uptime
+            singers.append(singer)
+            singers.sort { $0.slot < $1.slot }
+            rememberedMics[device] = slot
+            micsChanged()
+            announce(tr("麥克風 \(slot + 1) 已連線", "MIC \(slot + 1) CONNECTED"), singer.name)
+            // Everyone hears the new count.
+            for other in singers { sendWelcome(to: other) }
+            sendMixerSnapshot(to: singer)
+            sendSongs(to: singer)
+            sendLibrary(to: singer)
+            sendFavorites(to: singer)
+            sendPlayerState(to: singer)
+            sendLyrics(to: singer)
             return
         }
 
-        guard activePeer === connection, packet.session == session else { return }
+        guard let singer = singer(for: connection), packet.session == singer.session else { return }
+        singer.lastSeen = uptime
         switch packet.kind {
         case .voice:
-            if let lastSequence, Int32(bitPattern: packet.sequence &- lastSequence) <= 0 { return }
-            lastSequence = packet.sequence
-            lastSeen = uptime
-            lastVoice = lastSeen
-            if status != .live { status = .live }
-            audio.ring.enabled.store(true, ordering: .releasing)
-            audio.ring.write(packet.samples)
-            if lastSeen - lastMeter > 0.08 {
-                lastMeter = lastSeen
-                let input = Float(packet.samples.map { abs(Int($0)) }.max() ?? 0) / 32768
-                peak = Double(HostAudio.amplify(input))
+            if let last = singer.lastSequence, Int32(bitPattern: packet.sequence &- last) <= 0 { return }
+            singer.lastSequence = packet.sequence
+            singer.lastVoice = uptime
+            let ring = audio.lanes[singer.slot].ring
+            ring.enabled.store(true, ordering: .releasing)
+            ring.write(packet.samples)
+            var changed = false
+            if !singer.live {
+                singer.live = true
+                changed = true
             }
+            if uptime - singer.lastMeter > 0.08 {
+                singer.lastMeter = uptime
+                let input = Float(packet.samples.map { abs(Int($0)) }.max() ?? 0) / 32768
+                singer.peak = Double(HostAudio.amplify(input))
+                changed = true
+            }
+            if changed { micsChanged() }
         case .heartbeat:
-            lastSeen = uptime
-            send(.welcome, to: connection, session: packet.session)
-            sendMixerSnapshot()
-            sendSongs()
-            sendPlayerState()
-            sendCheersState()
+            sendWelcome(to: singer)
+            sendMixerSnapshot(to: singer)
+            sendSongs(to: singer)
+            sendPlayerState(to: singer)
+            sendCheersState(to: singer)
             // My songs change rarely: send them again now and then, in case a page was lost.
-            heartbeats += 1
-            if heartbeats % 4 == 0 { sendLibrary() }
-            if heartbeats % 8 == 4 { sendLyrics() }
-            if heartbeats % 16 == 2 { sendFavorites() }
+            singer.heartbeats += 1
+            if singer.heartbeats % 4 == 0 { sendLibrary(to: singer) }
+            if singer.heartbeats % 8 == 4 { sendLyrics(to: singer) }
+            if singer.heartbeats % 16 == 2 { sendFavorites(to: singer) }
         case .mixerPatch:
             guard let patch = packet.patch else { return }
-            if Int32(bitPattern: packet.sequence &- lastMixerEdit) > 0 {
-                lastMixerEdit = packet.sequence
+            if Int32(bitPattern: packet.sequence &- singer.lastMixerEdit) > 0 {
+                singer.lastMixerEdit = packet.sequence
                 let before = mixer
                 applyMixer(patch.applying(to: mixer))
                 announceMixer(from: before)
             }
-            lastSeen = uptime
+            // Everyone's remote shows the new levels; this one also learns its edit arrived.
             sendMixerSnapshot()
         case .songCommand:
             guard let data = packet.songPayload,
                   let command = try? JSONDecoder().decode(SongCommand.self, from: data) else { return }
-            if Int32(bitPattern: packet.sequence &- lastSongEdit) > 0 {
+            if Int32(bitPattern: packet.sequence &- singer.lastSongEdit) > 0 {
                 let revision = songRevision
-                lastSongEdit = packet.sequence
+                singer.lastSongEdit = packet.sequence
                 perform(command)
-                if revision == songRevision { sendSongs() }
+                if revision == songRevision { sendSongs(to: singer) }
             } else {
-                sendSongs()
+                sendSongs(to: singer)
             }
-            lastSeen = uptime
         case .cheers:
             // Duplicate datagrams get another receipt and never add another guest.
-            if Int32(bitPattern: packet.sequence &- lastCheers) > 0 {
-                lastCheers = packet.sequence
-                phoneToast = nil
-                phoneToast = CheersCenter.shared.join(as: .phone(packet.session))
+            if Int32(bitPattern: packet.sequence &- singer.lastCheers) > 0 {
+                singer.lastCheers = packet.sequence
+                singer.toast = nil
+                singer.toast = CheersCenter.shared.join(as: .phone(packet.session))
             }
-            sendCheersState()
-            lastSeen = uptime
+            sendCheersState(to: singer)
         case .leave: close(connection)
         default: break
         }
@@ -448,27 +477,56 @@ final class RoomHost: ObservableObject {
 
     private var uptime: Double { ProcessInfo.processInfo.systemUptime }
 
-    private func sendCheersState() {
-        guard let activePeer, let session, let phoneToast,
-              let state = CheersCenter.shared.snapshot(for: phoneToast),
-              state.phase == .gathering || state.startsIn > -CheersCenter.duration,
-              let payload = try? JSONEncoder().encode(state),
-              let data = RoomPacket(.cheersState, session: session, sequence: lastCheers,
-                                    songPayload: payload).seal(with: ticket.key) else { return }
-        activePeer.send(content: data, completion: .idempotent)
+    /// One singer, or everyone when nil.
+    private func targets(_ singer: Singer?) -> [Singer] {
+        singer.map { [$0] } ?? singers
+    }
+
+    private func micsChanged() {
+        let next = singers.map { Mic(number: $0.slot + 1, name: $0.name, live: $0.live, peak: $0.live ? $0.peak : 0) }
+        if next != mics { mics = next }
+        let loudest = next.map(\.peak).max() ?? 0
+        if loudest != peak { peak = loudest }
+        if case .failed = status { return }
+        let state: Status = singers.contains { $0.live } ? .live : singers.isEmpty ? .waiting : .connected
+        if state != status { status = state }
+    }
+
+    private func sendWelcome(to singer: Singer) {
+        let welcome = RoomWelcome(mic: singer.slot + 1, mics: singers.count)
+        guard let payload = try? JSONEncoder().encode(welcome),
+              let data = RoomPacket(.welcome, session: singer.session, sequence: 0, songPayload: payload).seal(with: ticket.key)
+        else { return }
+        singer.connection.send(content: data, completion: .idempotent)
+    }
+
+    private func sendCheersState(to only: Singer? = nil) {
+        for singer in targets(only) {
+            guard let toast = singer.toast,
+                  let state = CheersCenter.shared.snapshot(for: toast),
+                  state.phase == .gathering || state.startsIn > -CheersCenter.duration,
+                  let payload = try? JSONEncoder().encode(state),
+                  let data = RoomPacket(.cheersState, session: singer.session, sequence: singer.lastCheers,
+                                        songPayload: payload).seal(with: ticket.key) else { continue }
+            singer.connection.send(content: data, completion: .idempotent)
+        }
     }
 
     private func checkActivity() {
-        guard let activePeer else { return }
-        if uptime - lastSeen > 3 {
-            close(activePeer)
-            return
+        var changed = false
+        for singer in singers {
+            if uptime - singer.lastSeen > 3 {
+                close(singer.connection)
+                continue
+            }
+            if singer.live, uptime - singer.lastVoice > 0.25 {
+                singer.live = false
+                singer.peak = 0
+                audio.lanes[singer.slot].ring.enabled.store(false, ordering: .releasing)
+                changed = true
+            }
         }
-        if status == .live, uptime - lastVoice > 0.25 {
-            status = .connected
-            audio.ring.enabled.store(false, ordering: .releasing)
-            peak = 0
-        }
+        if changed { micsChanged() }
         if !audio.isRunning, uptime - lastOutputRetry > 1 {
             lastOutputRetry = uptime
             do {
@@ -487,22 +545,24 @@ final class RoomHost: ObservableObject {
         })
     }
 
-    private func sendMixerSnapshot() {
-        guard let activePeer, let session else { return }
-        let snapshot = MixerSnapshot(levels: mixer, acknowledgedEdit: lastMixerEdit)
-        let packet = RoomPacket(snapshot: snapshot, session: session, revision: mixerRevision)
-        guard let data = packet.seal(with: ticket.key) else { return }
-        activePeer.send(content: data, completion: .idempotent)
+    private func sendMixerSnapshot(to only: Singer? = nil) {
+        for singer in targets(only) {
+            let snapshot = MixerSnapshot(levels: mixer, acknowledgedEdit: singer.lastMixerEdit)
+            let packet = RoomPacket(snapshot: snapshot, session: singer.session, revision: mixerRevision)
+            guard let data = packet.seal(with: ticket.key) else { continue }
+            singer.connection.send(content: data, completion: .idempotent)
+        }
     }
 
-    private func sendSongs() {
-        guard let activePeer, let session else { return }
+    private func sendSongs(to only: Singer? = nil) {
         let encoder = JSONEncoder()
-        for page in SongQueuePage.pages(for: songs, acknowledging: lastSongEdit) {
-            guard let payload = try? encoder.encode(page),
-                  let data = RoomPacket(.songQueuePage, session: session, sequence: songRevision,
-                                        songPayload: payload).seal(with: ticket.key) else { continue }
-            activePeer.send(content: data, completion: .idempotent)
+        for singer in targets(only) {
+            for page in SongQueuePage.pages(for: songs, acknowledging: singer.lastSongEdit) {
+                guard let payload = try? encoder.encode(page),
+                      let data = RoomPacket(.songQueuePage, session: singer.session, sequence: songRevision,
+                                            songPayload: payload).seal(with: ticket.key) else { continue }
+                singer.connection.send(content: data, completion: .idempotent)
+            }
         }
     }
 
@@ -528,32 +588,37 @@ final class RoomHost: ObservableObject {
         }
     }
 
-    private func sendPlayerState() {
-        guard let activePeer, let session, let payload = try? JSONEncoder().encode(player),
-              let data = RoomPacket(.playerState, session: session, sequence: 0,
-                                    songPayload: payload).seal(with: ticket.key) else { return }
-        activePeer.send(content: data, completion: .idempotent)
-    }
-
-    private func sendLyrics() {
-        guard let activePeer, let session, let lyrics else { return }
-        let encoder = JSONEncoder()
-        for page in LyricsPage.pages(for: lyrics) {
-            guard let payload = try? encoder.encode(page),
-                  let data = RoomPacket(.lyricsPage, session: session, sequence: 0,
+    private func sendPlayerState(to only: Singer? = nil) {
+        guard let payload = try? JSONEncoder().encode(player) else { return }
+        for singer in targets(only) {
+            guard let data = RoomPacket(.playerState, session: singer.session, sequence: 0,
                                         songPayload: payload).seal(with: ticket.key) else { continue }
-            activePeer.send(content: data, completion: .idempotent)
+            singer.connection.send(content: data, completion: .idempotent)
         }
     }
 
-    private func sendLibrary() {
-        guard let activePeer, let session else { return }
+    private func sendLyrics(to only: Singer? = nil) {
+        guard let lyrics else { return }
         let encoder = JSONEncoder()
-        for page in SongLibraryPage.pages(for: library) {
-            guard let payload = try? encoder.encode(page),
-                  let data = RoomPacket(.songLibraryPage, session: session, sequence: libraryRevision,
-                                        songPayload: payload).seal(with: ticket.key) else { continue }
-            activePeer.send(content: data, completion: .idempotent)
+        let payloads = LyricsPage.pages(for: lyrics).compactMap { try? encoder.encode($0) }
+        for singer in targets(only) {
+            for payload in payloads {
+                guard let data = RoomPacket(.lyricsPage, session: singer.session, sequence: 0,
+                                            songPayload: payload).seal(with: ticket.key) else { continue }
+                singer.connection.send(content: data, completion: .idempotent)
+            }
+        }
+    }
+
+    private func sendLibrary(to only: Singer? = nil) {
+        let encoder = JSONEncoder()
+        let payloads = SongLibraryPage.pages(for: library).compactMap { try? encoder.encode($0) }
+        for singer in targets(only) {
+            for payload in payloads {
+                guard let data = RoomPacket(.songLibraryPage, session: singer.session, sequence: libraryRevision,
+                                            songPayload: payload).seal(with: ticket.key) else { continue }
+                singer.connection.send(content: data, completion: .idempotent)
+            }
         }
     }
 
@@ -566,18 +631,19 @@ final class RoomHost: ObservableObject {
         sendFavorites()
     }
 
-    private func sendFavorites() {
-        guard let activePeer, let session else { return }
+    private func sendFavorites(to only: Singer? = nil) {
         // The phone gets the first ones from each service, to keep the network quiet for the mic.
         let limit = FavoritesPage.limitPerSource
         let phone = Array(favorites.filter { $0.source == .appleMusic }.prefix(limit))
             + Array(favorites.filter { $0.source == .spotify }.prefix(limit))
         let encoder = JSONEncoder()
-        for page in FavoritesPage.pages(for: phone, spotifyClientID: spotifyClientID) {
-            guard let payload = try? encoder.encode(page),
-                  let data = RoomPacket(.favoritesPage, session: session, sequence: favoritesRevision,
-                                        songPayload: payload).seal(with: ticket.key) else { continue }
-            activePeer.send(content: data, completion: .idempotent)
+        let payloads = FavoritesPage.pages(for: phone, spotifyClientID: spotifyClientID).compactMap { try? encoder.encode($0) }
+        for singer in targets(only) {
+            for payload in payloads {
+                guard let data = RoomPacket(.favoritesPage, session: singer.session, sequence: favoritesRevision,
+                                            songPayload: payload).seal(with: ticket.key) else { continue }
+                singer.connection.send(content: data, completion: .idempotent)
+            }
         }
     }
 
@@ -601,15 +667,12 @@ final class RoomHost: ObservableObject {
     private func close(_ connection: NWConnection) {
         guard peers.removeValue(forKey: ObjectIdentifier(connection)) != nil else { return }
         connection.cancel()
-        if activePeer === connection {
-            activePeer = nil
-            session = nil
-            lastSequence = nil
-            audio.ring.enabled.store(false, ordering: .releasing)
-            peak = 0
-            audioIssue = nil
-            status = .waiting
-        }
+        guard let index = singers.firstIndex(where: { $0.connection === connection }) else { return }
+        let singer = singers.remove(at: index)
+        audio.lanes[singer.slot].ring.enabled.store(false, ordering: .releasing)
+        if singers.isEmpty { audioIssue = nil }
+        micsChanged()
+        for other in singers { sendWelcome(to: other) }
     }
 
     private func fail(_ message: String) {
@@ -621,4 +684,33 @@ final class RoomHost: ObservableObject {
         status = .failed(message)
     }
 
+}
+
+/// One phone or iPad in the room: what the Mac keeps for it, apart from the others.
+private final class Singer {
+    let connection: NWConnection
+    let session: UInt64
+    let device: String
+    let name: String
+    /// 0-based; the mic number is one more. Also its lane in `HostAudio`.
+    let slot: Int
+    var lastSequence: UInt32?
+    var lastMixerEdit: UInt32 = 0
+    var lastSongEdit: UInt32 = 0
+    var lastCheers: UInt32 = 0
+    var toast: UUID?
+    var lastSeen = 0.0
+    var lastVoice = 0.0
+    var lastMeter = 0.0
+    var live = false
+    var peak: Double = 0
+    var heartbeats = 0
+
+    init(connection: NWConnection, session: UInt64, device: String, name: String, slot: Int) {
+        self.connection = connection
+        self.session = session
+        self.device = device
+        self.name = name
+        self.slot = slot
+    }
 }

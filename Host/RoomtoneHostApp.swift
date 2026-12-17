@@ -18,6 +18,10 @@ struct RoomtoneHostApp: App {
         .commands {
             VoiceCommands(room: room)
             AVSyncCommands()
+            CommandGroup(replacing: .help) {
+                Button(tr("Roomtone 使用說明書", "Roomtone Manual")) { LivingRoomModel.shared.manualOpen = true }
+                    .keyboardShortcut("?", modifiers: .command)
+            }
         }
 
         Window(tr("音畫同步", "Picture and Sound Sync"), id: "avsync") {

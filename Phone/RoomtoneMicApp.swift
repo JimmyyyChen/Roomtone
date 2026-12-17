@@ -52,6 +52,13 @@ private struct PhoneRoot: View {
         .background(Color.black.ignoresSafeArea())
         .onAppear {
             if !reduceMotion { Tilt.shared.start() }
+            #if targetEnvironment(simulator)
+            // Testing a second mic: the simulator has no camera, so a test can leave the room code here.
+            if let code = UserDefaults.standard.string(forKey: "RoomtoneTestJoin") {
+                UserDefaults.standard.removeObject(forKey: "RoomtoneTestJoin")
+                client.join(code)
+            }
+            #endif
             #if ROOMTONE_DEMO
             if UserDefaults.standard.bool(forKey: "RoomtoneDemo") {
                 client.showDemo()

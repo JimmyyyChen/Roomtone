@@ -17,6 +17,8 @@ struct RemoteView: View {
     @ObservedObject private var music = PhoneMusic.shared
     @FocusState private var field: Field?
     @State private var showingScanner = false
+    @State private var autoScanned = false
+    @State private var manualOpen = false
     /// The line just tapped, lit for a moment so you can see the tap landed.
     @State private var tappedRow: String?
     /// The 歌詞 key was held down to open 歌詞對時, so letting go doesn't also switch the lyrics.
@@ -53,6 +55,11 @@ struct RemoteView: View {
             }
         }
         .sheet(isPresented: $showingScanner) { scanner }
+        .overlay {
+            if manualOpen {
+                ManualBook { manualOpen = false }
+            }
+        }
         .onChange(of: paired) { _, linked in
             field = nil
             model.confirmLeave = false
@@ -61,6 +68,20 @@ struct RemoteView: View {
             model.selection = 0
             model.mode = .search
             if linked { model.codeText = "" } else { pendingAddition = nil }
+        }
+        .onChange(of: client.micNumber) { old, number in
+            // Say which mic this is when it joins, and when a friend's joining changes nothing for us.
+            guard let number, old != number else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            model.show(.text(tr("你是麥克風 \(number)", "You're mic \(number)"),
+                             client.micsInRoom > 1 ? tr("包廂裡有 \(client.micsInRoom) 支麥克風", "\(client.micsInRoom) mics in the room") : nil),
+                       seconds: 2.6)
+        }
+        .onAppear {
+            // First time, nothing remembered: go straight to the camera.
+            guard !autoScanned, !paired, client.state == .idle, RoomMemory.code == nil else { return }
+            autoScanned = true
+            showingScanner = true
         }
         .onChange(of: client.songEditPending) { _, pending in
             guard !pending, let addition = pendingAddition else { return }
@@ -76,8 +97,9 @@ struct RemoteView: View {
         GeometryReader { safe in
             let insets = safe.safeAreaInsets
             GeometryReader { proxy in
-                // Laid out at 390 points wide, then scaled to fit any iPhone.
-                let scale = proxy.size.width / 390
+                // Laid out at 390 points wide, then scaled to fit any iPhone. On an iPad the remote
+                // keeps a remote's shape, as big as fits, standing in the middle of the room.
+                let scale = Self.scale(for: proxy.size)
                 let height = proxy.size.height / scale
                 face(height: height, top: insets.top / scale, bottom: insets.bottom / scale)
                     .frame(width: 390, height: height)
@@ -94,7 +116,7 @@ struct RemoteView: View {
         GeometryReader { safe in
             let insets = safe.safeAreaInsets
             GeometryReader { proxy in
-                let scale = proxy.size.width / 390
+                let scale = Self.scale(for: proxy.size)
                 let height = proxy.size.height / scale
                 pairingFace(height: height, top: insets.top / scale, bottom: insets.bottom / scale)
                     .frame(width: 390, height: height)
@@ -106,6 +128,12 @@ struct RemoteView: View {
     }
 
     private var finding: Bool { client.state == .searching || client.state == .connecting }
+
+    /// Phones: full width. Wider screens (iPad): no taller than a tall phone's shape allows.
+    static func scale(for size: CGSize) -> CGFloat {
+        let wide = size.width / 390
+        return size.width / max(size.height, 1) > 0.56 ? min(wide, size.height / 800) : wide
+    }
 
     private func pairingFace(height: CGFloat, top: CGFloat, bottom: CGFloat) -> some View {
         VStack(spacing: 0) {
@@ -132,12 +160,28 @@ struct RemoteView: View {
                     .buttonStyle(RubberKey(color: RemoteColor.keyGrey, radius: 12, depth: 7))
                     .frame(height: 64)
                 } else {
-                    Button(action: startScan) {
-                        Label(tr("掃描配對碼", "Scan room code"), systemImage: "qrcode.viewfinder")
-                            .font(RemoteFont.key(19))
+                    HStack(spacing: 12) {
+                        Button(action: startScan) {
+                            Label(tr("掃描配對碼", "Scan room code"), systemImage: "qrcode.viewfinder")
+                                .font(RemoteFont.key(19))
+                        }
+                        .buttonStyle(RubberKey(color: RemoteColor.keyAmber, radius: 12, depth: 7))
+                        .frame(height: 72)
+                        // The manual: how to connect, in a little book.
+                        Button {
+                            model.press()
+                            field = nil
+                            manualOpen = true
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: "book.closed.fill").font(.system(size: 19, weight: .bold))
+                                Text(tr("說明", "HELP")).font(RemoteFont.key(12))
+                            }
+                        }
+                        .buttonStyle(RubberKey(color: RemoteColor.keyGrey, radius: 12, depth: 7))
+                        .frame(width: 72, height: 72)
+                        .accessibilityLabel(tr("使用說明書", "Manual"))
                     }
-                    .buttonStyle(RubberKey(color: RemoteColor.keyAmber, radius: 12, depth: 7))
-                    .frame(height: 72)
                 }
                 Text(tr("配對一次就好。之後鎖定手機或關掉 App，回來時會自動連回同一個包廂。",
                         "You only pair once. Lock the phone or close the app, and it finds the same room again when you come back."))
@@ -391,6 +435,11 @@ struct RemoteView: View {
                 .background(RemoteColor.ink)
             Spacer(minLength: 4)
             if paired {
+                if let number = client.micNumber {
+                    Text(tr("麥\(number)", "MIC\(number)"))
+                        .padding(.horizontal, 3)
+                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(lineWidth: 1))
+                }
                 Text(client.state == .live ? tr("收音中", "Mic on") : tr("未開麥", "Mic off"))
                 if client.mixer?.muted == true { Text(tr("Mac 靜音", "Mac muted")) }
             }
@@ -1047,7 +1096,8 @@ struct RemoteView: View {
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: live ? "mic.fill" : "mic").font(.system(size: 22, weight: .bold))
-                    Text(tr("麥克風", "MIC")).font(RemoteFont.key(11)).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(client.micNumber.map { tr("麥克風 \($0)", "MIC \($0)") } ?? tr("麥克風", "MIC"))
+                        .font(RemoteFont.key(11)).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
             .buttonStyle(RubberKey(color: live ? Color(red: 0.80, green: 0.24, blue: 0.20) : RemoteColor.keyRed,

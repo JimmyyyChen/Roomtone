@@ -475,7 +475,8 @@ struct SongMachineFront: View {
             if deck.semitones != 0 { parts.append(String(format: "KEY%+d", deck.semitones)) }
         }
         let live = room.status == .live && !room.muted
-        parts.append(live ? "MIC●" : room.status == .live ? tr("靜音", "MUTE") : phoneMissing ? tr("未連線", "OFFLINE") : "MIC○")
+        let count = room.mics.count > 1 ? "×\(room.mics.count)" : ""
+        parts.append(live ? "MIC●" + count : room.status == .live ? tr("靜音", "MUTE") : phoneMissing ? tr("未連線", "OFFLINE") : "MIC○" + count)
         return parts.joined(separator: "  ")
     }
 
@@ -1633,24 +1634,40 @@ struct AmpFaceplate: View {
 
     private var meter: some View {
         let live = room.status == .live && !room.muted
+        let many = room.mics.count > 1
         return HStack(spacing: 12) {
-            VFDText(text: tr("麥克風", "MIC"), size: 16)
-            HStack(spacing: 3) {
-                ForEach(0..<18, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(index < 12 ? KTV.vfd : index < 15 ? KTV.yellow : KTV.red)
-                        .opacity(live && Double(index) / 18 < room.peak ? 1 : 0.15)
-                        .frame(width: 11, height: 14)
+            if many {
+                // One short meter per mic, numbered like the phones say.
+                ForEach(room.mics) { mic in
+                    HStack(spacing: 5) {
+                        VFDText(text: "\(mic.number)", size: 15, color: mic.live ? KTV.vfd : KTV.orange)
+                        bars(room.mics.count > 2 ? 5 : 10, level: live ? mic.peak : 0)
+                    }
                 }
-            }.accessibilityHidden(true)
+            } else {
+                VFDText(text: tr("麥克風", "MIC"), size: 16)
+                bars(18, level: live ? room.peak : 0)
+            }
             Spacer(minLength: 0)
-            VFDText(text: room.muted ? tr("已靜音", "Muted") : room.status.label,
+            VFDText(text: room.muted ? tr("已靜音", "Muted") : many ? tr("\(room.mics.count) 支麥克風", "\(room.mics.count) MICS") : room.status.label,
                     size: 16, color: live ? KTV.vfd : KTV.orange)
         }
         .padding(.horizontal, 16)
         .frame(width: 566, height: 44)
         .background(Color(red: 0.02, green: 0.06, blue: 0.05), in: RoundedRectangle(cornerRadius: 5))
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.black, lineWidth: 3))
+    }
+
+    private func bars(_ count: Int, level: Double) -> some View {
+        HStack(spacing: 3) {
+            ForEach(0..<count, id: \.self) { index in
+                let place = Double(index) / Double(count)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(place < 0.67 ? KTV.vfd : place < 0.84 ? KTV.yellow : KTV.red)
+                    .opacity(place < level ? 1 : 0.15)
+                    .frame(width: 11, height: 14)
+            }
+        }.accessibilityHidden(true)
     }
 
     @ViewBuilder private var pairing: some View {
@@ -1668,18 +1685,34 @@ struct AmpFaceplate: View {
                         .buttonStyle(PanelKey(color: .amber, width: 112, height: 40))
                 }
             case .connected, .live:
-                VStack(spacing: 12) {
-                    Text(room.status.label).font(KTVType.key(18))
-                    if room.webRemoteURL != nil {
-                        Text(tr("相機掃描 · 網頁遙控", "Camera · Web remote")).font(KTVType.key(14))
+                VStack(spacing: 10) {
+                    Text(room.mics.count > 1 ? tr("\(room.mics.count) 支麥克風已連線", "\(room.mics.count) mics connected") : room.status.label)
+                        .font(KTVType.key(18))
+                    Text(room.mics.count < RoomWelcome.maxMics
+                         ? tr("再用 Roomtone Mic 掃一次，就能多一支", "Scan again with Roomtone Mic to add one")
+                         : tr("麥克風已滿", "All mics are in use"))
+                        .font(KTVType.key(13))
+                    Button(tr("說明書", "Manual")) { LivingRoomModel.shared.manualOpen = true }
+                        .font(KTVType.key(14))
+                        .buttonStyle(PanelKey(color: .grey, width: 120, height: 34))
+                    if room.mics.count > 1 {
+                        HStack(spacing: 6) {
+                            ForEach(room.mics) { mic in
+                                Button(tr("中斷 \(mic.number)", "Drop \(mic.number)")) { room.dropPhone(mic.number) }
+                                    .font(KTVType.key(14))
+                                    .buttonStyle(PanelKey(color: .grey, width: 74, height: 36))
+                                    .accessibilityLabel(tr("中斷麥克風 \(mic.number)", "Disconnect mic \(mic.number)"))
+                            }
+                        }
+                    } else {
+                        Button(tr("中斷連線", "Disconnect")) { room.dropPhone() }
+                            .font(KTVType.key(16))
+                            .buttonStyle(PanelKey(color: .grey, width: 172, height: 44))
                     }
-                    Button(tr("中斷 iPhone 連線", "Disconnect iPhone")) { room.dropPhone() }
-                        .font(KTVType.key(16))
-                        .buttonStyle(PanelKey(color: .grey, width: 172, height: 44))
                 }
             case .waiting, .starting:
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(tr("連接 iPhone", "Pair iPhone"))
+                    Text(tr("連接麥克風", "Pair a mic"))
                         .font(.system(size: 20, weight: .heavy))
                         .foregroundStyle(KTV.red)
                     if room.webRemoteURL != nil {
@@ -1697,6 +1730,9 @@ struct AmpFaceplate: View {
                     }
                     .buttonStyle(.plain).font(.system(size: 16, weight: .heavy))
                     .foregroundStyle(Color(red: 0.04, green: 0.33, blue: 0.31))
+                    Button(tr("📖 說明書：怎麼連上", "📖 Manual: how to connect")) { LivingRoomModel.shared.manualOpen = true }
+                        .buttonStyle(.plain).font(.system(size: 15, weight: .heavy))
+                        .foregroundStyle(KTV.red)
                 }
             }
         }

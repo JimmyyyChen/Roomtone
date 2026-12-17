@@ -33,6 +33,8 @@
 		19C7555128DDE817B63B1130 /* Language.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C7555128DDE817B63B1132 /* Language.swift */; };
 		63B61C0041E89897FE61FA72 /* RoomMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */; };
 		19C7555128DDE817B63B1131 /* Language.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C7555128DDE817B63B1132 /* Language.swift */; };
+		4D414E55414C424F4F4B0001 /* ManualBook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D414E55414C424F4F4B0003 /* ManualBook.swift */; };
+		4D414E55414C424F4F4B0002 /* ManualBook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D414E55414C424F4F4B0003 /* ManualBook.swift */; };
 		5AF789519438B7339784A215 /* MicCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E97A2FA4DE94234F8C0B48 /* MicCapture.swift */; };
 		5F3F5169408BC7E03E3FF251 /* RoomtoneMicApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD9F18143AFE7D21A044E32 /* RoomtoneMicApp.swift */; };
 		7D2E5A11C3B84F1E9A6B0001 /* RemoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D2E5A10C3B84F1E9A6B0001 /* RemoteModel.swift */; };
@@ -110,6 +112,7 @@
 		CD19655D9AA1DBDF8E2180C5 /* RoomWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomWire.swift; sourceTree = "<group>"; };
 		49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomMixer.swift; sourceTree = "<group>"; };
 		19C7555128DDE817B63B1132 /* Language.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Language.swift; sourceTree = "<group>"; };
+		4D414E55414C424F4F4B0003 /* ManualBook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualBook.swift; sourceTree = "<group>"; };
 		DA7471F48C14DCEF684BD48A /* MicClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicClient.swift; sourceTree = "<group>"; };
 		E0F301AB459D23B3FE24AC6D /* HostAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAudio.swift; sourceTree = "<group>"; };
 		7832ED7F9945936B87763CC5 /* VocalNoiseReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalNoiseReducer.swift; sourceTree = "<group>"; };
@@ -163,6 +166,7 @@
 				5E1D7A23C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift */,
 				49C7F317EF8EE1FC7CD656E2 /* RoomMixer.swift */,
 				19C7555128DDE817B63B1132 /* Language.swift */,
+				4D414E55414C424F4F4B0003 /* ManualBook.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -332,6 +336,7 @@
 				5E1D7A24C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */,
 				63B61C0041E89897FE61FA72 /* RoomMixer.swift in Sources */,
 				19C7555128DDE817B63B1131 /* Language.swift in Sources */,
+				4D414E55414C424F4F4B0001 /* ManualBook.swift in Sources */,
 				5AF789519438B7339784A215 /* MicCapture.swift in Sources */,
 				D838CB1EF8D0396408E07CC1 /* MicClient.swift in Sources */,
 				5F3F5169408BC7E03E3FF251 /* RoomtoneMicApp.swift in Sources */,
@@ -356,6 +361,7 @@
 				5E1D7A25C4B94F0E9A3B7C11 /* YouTubeAPIKey.swift in Sources */,
 				5C7DA12675863AB340D91E9A /* RoomMixer.swift in Sources */,
 				19C7555128DDE817B63B1130 /* Language.swift in Sources */,
+				4D414E55414C424F4F4B0002 /* ManualBook.swift in Sources */,
 				E4E445CAA76748C6C17D8FC4 /* LocalTrackDeck.swift in Sources */,
 				7B3E9D15A2C44F0E8D5A6B01 /* LocalLyrics.swift in Sources */,
 				7B3E9D13A2C44F0E8D5A6B01 /* LocalVideoView.swift in Sources */,
@@ -417,7 +423,7 @@
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -443,7 +449,7 @@
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};

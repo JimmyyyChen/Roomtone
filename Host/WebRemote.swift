@@ -214,6 +214,7 @@ final class WebRemote {
         ]
         if let current = room.songs.current { state["current"] = queueEntry(current, room: room) }
         let mixer = room.mixer
+        state["mics"] = room.mics.map { ["number": $0.number, "live": $0.live] }
         state["mixer"] = [
             "music": mixer.level(.music), "mic": mixer.level(.mic), "echo": mixer.level(.echo),
             "reverb": mixer.level(.reverb), "effect": mixer.level(.effect),
@@ -495,6 +496,52 @@ input::placeholder { color: #0e292966; }
 @media (prefers-reduced-motion: reduce) {
   .beer-glass, .beer-liquid, .beer-stage.raising .beer-glass, .beer-stage.impact::after { animation: none; transition: none; }
 }
+/* The printed manual: a little booklet that opens and turns its pages in 3D. The pages lie flat to read. */
+.manual-link { background: none; border: 0; color: var(--amber); font: 700 13px -apple-system, sans-serif; padding: 6px 8px; }
+.manual { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.74); display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 16px; padding: 16px; }
+.manual.hide { display: none; }
+.mstage { perspective: 1400px; }
+.mbook { position: relative; width: min(84vw, 360px, calc((100vh - 120px) / 1.38)); aspect-ratio: 1 / 1.38;
+  transform: rotateX(7deg); transform-origin: 50% 100%; animation: mrise .5s cubic-bezier(.2,.8,.3,1);
+  transform-style: preserve-3d; }
+@keyframes mrise { from { transform: translateY(40vh) rotateX(50deg) scale(.85); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mbook { animation: none; } .leaf { transition: none !important; } }
+.mbook::before { content: ""; position: absolute; inset: -6px -7px -8px -7px; background: #701917; border-radius: 6px;
+  box-shadow: 0 16px 36px rgba(0,0,0,.55); transform: translateZ(-2px); }
+.leaf { position: absolute; inset: 0; transform-origin: 0 50%; transform-style: preserve-3d;
+  transition: transform .6s ease-in-out, visibility 0s 0s; }
+.leaf.turned { transform: rotateY(-178deg); visibility: hidden; transition: transform .6s ease-in-out, visibility 0s .6s; }
+.face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; overflow: hidden;
+  background: linear-gradient(90deg, rgba(0,0,0,.07), transparent 12%, transparent 92%, rgba(0,0,0,.04)), #f2ead6;
+  color: #29241f; text-align: left; padding: 22px 22px 16px; display: flex; flex-direction: column; gap: 10px; border-radius: 2px; }
+.face.back { transform: rotateY(180deg); background: #e9dfc8; }
+.face.cover { background: linear-gradient(135deg, #9e211c, #751411); color: #f5cc66; align-items: center; justify-content: center;
+  text-align: center; gap: 12px; border-radius: 3px; cursor: pointer; }
+.face.cover::after { content: ""; position: absolute; inset: 14px; border: 1.5px solid rgba(245,204,102,.7); border-radius: 3px; pointer-events: none; }
+.cover .brand2 { font: 900 30px -apple-system, sans-serif; letter-spacing: 4px; }
+.cover .model2 { font: 700 15px ui-monospace, Menlo, monospace; }
+.cover .rule { width: 50%; height: 2px; background: #f5cc66; }
+.cover .icon { font-size: 64px; line-height: 1.1; filter: grayscale(1) sepia(1) saturate(3) hue-rotate(-10deg); }
+.cover .t1 { font: 800 30px -apple-system, "PingFang TC", sans-serif; }
+.cover .t2 { font: 600 15px -apple-system, "PingFang TC", sans-serif; opacity: .85; }
+.cover .t3 { font: 700 14px -apple-system, sans-serif; margin-top: 18px; }
+.mhead { display: flex; justify-content: space-between; color: #9e211c; font: 700 10px ui-monospace, Menlo, monospace;
+  border-bottom: 1.2px solid #9e211c; padding-bottom: 6px; }
+.mtitle { display: flex; align-items: center; gap: 10px; font: 800 20px -apple-system, "PingFang TC", sans-serif; margin-top: 4px; }
+.mstep { width: 34px; height: 34px; border-radius: 50%; background: #9e211c; color: #fff; display: grid; place-items: center;
+  font: 900 19px -apple-system, sans-serif; flex: none; }
+.micon { font-size: 44px; text-align: center; margin: 4px 0; filter: grayscale(1) contrast(1.2); opacity: .8; }
+.face ul { margin: 0; padding-left: 18px; font: 500 14px/1.5 -apple-system, "PingFang TC", sans-serif; }
+.face li { margin-bottom: 6px; } .face li::marker { color: #9e211c; }
+.mnote { margin-top: auto; color: #9e211c; border: 1px solid rgba(158,33,28,.6); border-radius: 3px; padding: 8px;
+  font: 600 12px/1.4 -apple-system, "PingFang TC", sans-serif; }
+.mnum { text-align: center; font: 600 10px ui-monospace, Menlo, monospace; color: rgba(41,36,31,.6); }
+.mkeys { display: flex; gap: 10px; align-items: center; }
+.mkey { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); color: #fff; border-radius: 999px;
+  font: 700 14px -apple-system, "PingFang TC", sans-serif; padding: 9px 14px; }
+.mkey:disabled { opacity: .35; }
+#mpage { color: rgba(255,255,255,.85); font: 600 13px -apple-system, sans-serif; min-width: 74px; text-align: center; }
 </style>
 </head>
 <body>
@@ -556,7 +603,13 @@ input::placeholder { color: #0e292966; }
       <button class="key" id="sDown">◀</button><div class="val" id="sname"></div><button class="key" id="sUp">▶</button></div>
     <div class="grid sec"><button class="key red" id="mute"></button></div>
   </section>
-  <p class="note" data-t="麥克風請用 Roomtone Mic App。|For the mic, use the Roomtone Mic app."></p>
+  <p class="note"><span data-t="麥克風請用 Roomtone Mic App。|For the mic, use the Roomtone Mic app."></span>
+    <button class="manual-link" id="manual-open" data-t="📖 說明書|📖 Manual"></button></p>
+  <div class="manual hide" id="manual" role="dialog" aria-modal="true">
+    <div class="mstage"><div class="mbook" id="mbook"></div></div>
+    <div class="mkeys"><button class="mkey" id="mprev"></button><span id="mpage"></span>
+      <button class="mkey" id="mnext"></button><button class="mkey" id="mclose"></button></div>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <dialog class="cheers-dialog" id="cheers-dialog" aria-labelledby="cheers-heading">
@@ -671,6 +724,7 @@ function texts() {
   document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
   document.querySelectorAll("[data-p]").forEach(e => e.placeholder = t(e.dataset.p));
   document.documentElement.lang = zh ? "zh-Hant" : "en";
+  if (!$("manual").classList.contains("hide")) manualBuild();
 }
 
 function render() {
@@ -678,7 +732,9 @@ function render() {
   if (zh !== S.chinese) { zh = S.chinese; texts(); }
   const p = S.player;
   $("mode").textContent = { more: t("播放|PLAYBACK"), songs: t("點歌|SONGS"), queue: t("待播|QUEUE"), sound: t("音效|SOUND") }[tab];
-  $("status").textContent = S.mixer.muted ? t("Mac 麥克風靜音|Mac mic muted") : t("已連線 ▮▮▮|Linked ▮▮▮");
+  const mics = S.mics || [];
+  $("status").textContent = S.mixer.muted ? t("Mac 麥克風靜音|Mac mic muted")
+    : (mics.length ? t("麥克風 ×|MIC ×") + mics.length + "  " : "") + t("已連線 ▮▮▮|Linked ▮▮▮");
   $("title").textContent = p.title || t("— 請點歌 —|— Pick a song —");
   $("bar").style.width = p.saved && p.duration ? (100 * p.position / p.duration) + "%" : "0";
   $("time").textContent = p.saved ? time(p.position) + " / " + time(p.duration) + (p.playing ? "  ▶" : "  ❚❚") : (p.title ? "YouTube" : "");
@@ -1178,6 +1234,103 @@ async function poll() {
   }
   setTimeout(poll, 1000);
 }
+// The manual: a cover, then one leaf per page. Turned leaves swing over to the left.
+const MANUAL = [
+  { icon: "📱", title: "這是網頁遙控器|This is the web remote", lines: [
+    "用手機相機掃電視旁或桌上的 QR Code，就會打開這一頁。|Scan the QR code by the TV or on the table with your Camera and this page opens.",
+    "可以點歌、排待播、切歌、調音效、乾杯。|Pick songs, line them up, skip, change the sound, and cheers.",
+  ], note: "不用裝 App，也不用登入。|No app and no sign-in needed." },
+  { step: 1, icon: "🎤", title: "想唱歌？裝 App|Want to sing? Get the app", lines: [
+    "網頁不能當麥克風：瀏覽器的聲音延遲太高。|The web page can’t be a mic: a browser adds too much delay.",
+    "請在 iPhone 或 iPad 裝 Roomtone Mic（iOS 18 以上）。朋友的手機可以接上主人的 Mac 安裝。|Install Roomtone Mic on an iPhone or iPad (iOS 18 or later). A friend’s phone can be installed from the host’s Mac.",
+  ] },
+  { step: 2, icon: "📶", title: "同一個 Wi‑Fi|Same Wi‑Fi", lines: [
+    "手機和 Mac 連同一個 Wi‑Fi，不要用訪客網路或熱點。|Phone and Mac on the same Wi‑Fi. Avoid guest networks and hotspots.",
+    "有開 VPN 的話先關掉。|Turn off any VPN.",
+  ] },
+  { step: 3, icon: "🔳", title: "用 App 掃 QR Code|Scan with the app", lines: [
+    "第一次打開 App 會直接開相機，對準 QR Code。|The app opens straight to the camera the first time. Point it at the QR code.",
+    "手機震一下、寫「你是麥克風 1」，就連好了。|A buzz and “You’re mic 1” means you’re in.",
+  ], note: "會問「區域網路」和「麥克風」權限，都要允許。|Allow Local Network and Microphone when asked." },
+  { step: 4, icon: "🎶", title: "一起唱|Sing together", lines: [
+    "按紅色「麥克風」鍵，對著手機底部唱。|Tap the red MIC key and sing into the bottom of the phone.",
+    "最多 4 支麥克風一起唱，各有號碼。沒在唱的會自動壓低。|Up to 4 mics at once, each numbered. Quiet ones are turned down.",
+    "鎖定手機後回來，會自動連回、拿回原本號碼。|Lock the phone and come back: it rejoins with the same number.",
+  ] },
+  { step: 5, icon: "⚠️", title: "連不上的時候|When it won’t connect", lines: [
+    "這頁打不開：確認同一個 Wi‑Fi，再掃一次 QR Code。|This page won’t load: check the Wi‑Fi and scan the QR again.",
+    "App 一直「正在連線」：設定 › Roomtone Mic › 打開「區域網路」。|App stuck on Connecting: Settings › Roomtone Mic › Local Network on.",
+    "麥克風已滿：在 Mac 的「配對與混音」中斷一支。|All mics in use: drop one from Pairing & Mix on the Mac.",
+  ], note: "祝唱得開心！|Have a great night!" },
+];
+let mpage = 0;
+function manualBuild() {
+  const book = $("mbook"); book.textContent = "";
+  const leaves = [];
+  const cover = el("div", "leaf"), front = el("div", "face cover");
+  front.append(el("div", "brand2", "ROOMTONE"), el("div", "model2", "KTV-2000"), el("div", "rule"), el("div", "icon", "🎤"),
+    el("div", "t1", t("使用說明書|Owner’s Manual")), el("div", "t2", t("怎麼連上麥克風|How to connect a mic")),
+    el("div", "t3", t("▶ 點一下打開|▶ Tap to open")));
+  front.onclick = () => manualGo(1);
+  cover.append(front, el("div", "face back"));
+  leaves.push(cover);
+  MANUAL.forEach((p, i) => {
+    const leaf = el("div", "leaf"), face = el("div", "face");
+    const head = el("div", "mhead"); head.append(el("span", null, "ROOMTONE KTV-2000"), el("span", null, t("使用說明書|MANUAL")));
+    const title = el("div", "mtitle");
+    if (p.step) title.append(el("span", "mstep", String(p.step)));
+    title.append(el("span", null, t(p.title)));
+    const ul = el("ul"); p.lines.forEach(l => ul.append(el("li", null, t(l))));
+    face.append(head, title, el("div", "micon", p.icon), ul);
+    if (p.note) face.append(el("div", "mnote", t(p.note)));
+    face.append(el("div", "mnum", "— " + (i + 1) + " —"));
+    leaf.append(face, el("div", "face back"));
+    leaves.push(leaf);
+  });
+  leaves.forEach((leaf, i) => book.append(leaf));
+  manualLayout();
+}
+function manualLayout() {
+  const leaves = [...$("mbook").children], n = leaves.length;
+  leaves.forEach((leaf, i) => {
+    const turned = i < mpage && i < n - 1;
+    leaf.classList.toggle("turned", turned);
+    leaf.style.zIndex = turned ? i : n - i;
+  });
+  $("mprev").textContent = t("‹ 上一頁|‹ Back"); $("mclose").textContent = t("✕ 闔上|✕ Close");
+  $("mnext").textContent = mpage === 0 ? t("打開 ›|Open ›") : t("下一頁 ›|Next ›");
+  $("mprev").disabled = mpage === 0; $("mnext").disabled = mpage >= n - 1;
+  $("mpage").textContent = mpage === 0 ? t("封面|Cover") : t("第 " + mpage + " / " + (n - 1) + " 頁|Page " + mpage + " of " + (n - 1));
+}
+function manualGo(page) {
+  const n = $("mbook").children.length;
+  mpage = Math.max(0, Math.min(n - 1, page)); manualLayout();
+}
+function manualOpen() { mpage = 0; manualBuild(); $("manual").classList.remove("hide"); }
+function manualClose() { $("manual").classList.add("hide"); }
+$("manual-open").onclick = manualOpen;
+$("mclose").onclick = manualClose;
+$("mprev").onclick = () => manualGo(mpage - 1);
+$("mnext").onclick = () => manualGo(mpage + 1);
+$("manual").onclick = e => { if (e.target === $("manual")) manualClose(); };
+$("mbook").addEventListener("click", e => {
+  if (mpage === 0 || e.target.closest(".cover")) return;
+  const r = $("mbook").getBoundingClientRect();
+  manualGo(mpage + (e.clientX - r.left < r.width / 3 ? -1 : 1));
+});
+let mtouch = null;
+$("mbook").addEventListener("touchstart", e => { mtouch = e.touches[0].clientX; }, { passive: true });
+$("mbook").addEventListener("touchend", e => {
+  if (mtouch == null) return;
+  const dx = e.changedTouches[0].clientX - mtouch; mtouch = null;
+  if (Math.abs(dx) > 40) { e.preventDefault(); manualGo(mpage + (dx < 0 ? 1 : -1)); }
+});
+document.addEventListener("keydown", e => {
+  if ($("manual").classList.contains("hide")) return;
+  if (e.key === "ArrowRight") manualGo(mpage + 1);
+  if (e.key === "ArrowLeft") manualGo(mpage - 1);
+  if (e.key === "Escape") manualClose();
+});
 texts(); poll(); finishSpotifySignIn();
 </script>
 </body>

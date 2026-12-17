@@ -305,6 +305,7 @@ final class FilmRoomView: NSView {
     var onKnob: ((SpeakerKnob, Double) -> Void)?
     var onTap: ((RoomSpot?) -> Void)?
     var onSongBook: (() -> Void)?
+    var onManual: (() -> Void)?
     var onEscape: (() -> Void)?
     var onTurning: ((SpeakerKnob?) -> Void)?
 
@@ -408,6 +409,10 @@ final class FilmRoomView: NSView {
         film.map { room.isSongBook($0.hitTest(point, points: bounds.size)) } ?? false
     }
 
+    private func manual(at point: CGPoint) -> Bool {
+        film.map { room.isManual($0.hitTest(point, points: bounds.size)) } ?? false
+    }
+
     private func beer(at point: CGPoint) -> Bool {
         film.map { room.isBeer($0.hitTest(point, points: bounds.size)) } ?? false
     }
@@ -423,7 +428,7 @@ final class FilmRoomView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if room.spot == .speaker, knob(at: point) != nil {
             NSCursor.openHand.set()
-        } else if spot(at: point) != nil || songBook(at: point) || beer(at: point) {
+        } else if spot(at: point) != nil || songBook(at: point) || manual(at: point) || beer(at: point) {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.arrow.set()
@@ -458,6 +463,8 @@ final class FilmRoomView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         if songBook(at: point) {
             onSongBook?()
+        } else if manual(at: point) {
+            onManual?()
         } else if beer(at: point) {
             CheersCenter.shared.cheer()
         } else {

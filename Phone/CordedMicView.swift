@@ -140,6 +140,12 @@ struct CordedMicView: View {
     }
 
     private var status: String {
+        let state = stateText
+        guard let number = client.micNumber else { return state }
+        return tr("麥克風 \(number) · ", "MIC \(number) · ") + state
+    }
+
+    private var stateText: String {
         switch client.state {
         case .live: macMuted ? tr("收音中 · Mac 靜音", "ON · MAC MUTED") : tr("收音中 ON AIR", "ON AIR")
         case .ready: client.permissionPending ? tr("正在開啟…", "TURNING ON…") : tr("麥克風已關閉", "Mic off")

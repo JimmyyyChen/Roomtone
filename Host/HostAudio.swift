@@ -5,7 +5,8 @@ import Synchronization
 // The live voice path. The direct voice always reaches the room at full level; echo and
 // reverb are separate returns mixed in beside it, so adding effects never thins the voice.
 //
-//   mic → cleanup → compressor → limiter → stereo double → EQ ─┬─────────────→ voice bus → out
+//   each mic → its own buffer → cleanup → compressor → limiter → gate ─┐
+//   (up to four, one lane each)                                        ├→ mix → stereo double → EQ ─┬──→ voice bus → out
 //                                                              ├→ echo   → return ↗
 //                                                              └→ reverb → return ↗
 //
@@ -13,9 +14,9 @@ import Synchronization
 final class HostAudio {
     static let micGain: Float = 4
 
-    let ring = AudioRing()
+    /// One lane per mic number, so a phone on a bumpy connection never stalls the others.
+    let lanes = (0..<RoomWelcome.maxMics).map { _ in MicLane() }
     private let engine = AVAudioEngine()
-    private let vocalNoise = VocalNoiseReducer()
     private let widener = VocalWidener()
     private let vocalEQ = AVAudioUnitEQ(numberOfBands: 4)
     private let echo = AVAudioUnitDelay()
@@ -30,101 +31,31 @@ final class HostAudio {
     private var reverbLevel = MixerControl.reverb.defaultLevel
 
     init() {
-        let ring = self.ring
-        let vocalNoise = self.vocalNoise
+        let lanes = self.lanes
         let widener = self.widener
         let format = AVAudioFormat(standardFormatWithSampleRate: RoomPacket.sampleRate, channels: 2)!
-        var compressor = VocalCompressor()
-        var primed = false
-        var wasReceiving = false
-        // How much sound to hold before playing: as little as the Wi‑Fi allows, at least 10 ms. It grows after a gap
-        // and shrinks again after a calm stretch. Dropping extra sound and running dry are both faded, so neither pops.
-        let packet = RoomPacket.voiceSamples
-        let fade = 64
-        let held = UnsafeMutablePointer<Float>.allocate(capacity: fade)
-        held.initialize(repeating: 0, count: fade)
-        var target = packet * 3
-        var lowest = Int.max
-        var heard = 0
-        var calm = 0
-        var trim = 0
-        var rising = 0
+        // With several mics singing at once, each comes down a little so together they don't crowd the mix.
+        var blend: Float = 1
         source = AVAudioSourceNode(format: format) { isSilence, _, frameCount, audio in
             let buffers = UnsafeMutableAudioBufferListPointer(audio)
             guard let output = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return 0 }
             let frames = Int(frameCount)
-            let receiving = ring.enabled.load(ordering: .acquiring)
-            if !receiving {
-                ring.discard(ring.available)
-                primed = false
-                trim = 0
-                if wasReceiving {
-                    vocalNoise.reset()
-                    compressor.reset()
-                }
-            } else if !primed, ring.available >= target {
-                primed = true
-                rising = fade
+            output.update(repeating: 0, count: frames)
+            var receiving = 0
+            for lane in lanes where lane.ring.enabled.load(ordering: .acquiring) { receiving += 1 }
+            var singing = 0
+            for lane in lanes {
+                // Every lane runs, so one that went quiet lets its buffer go and resets.
+                guard lane.render(frames, gated: receiving > 1) else { continue }
+                if lane.singing { singing += 1 }
+                let count = min(frames, MicLane.maxFrames)
+                for index in 0..<count { output[index] += lane.buffer[index] }
             }
-            wasReceiving = receiving
-            // More than three packets past the target: drop back to it.
-            if ring.available > target + packet * 3 { trim = max(trim, ring.available - target) }
-            if primed { lowest = min(lowest, ring.available) }
-            var read = 0
-            if primed {
-                if trim > fade, ring.available >= trim + frames {
-                    // Skip ahead, crossfading from where it was into where it lands.
-                    _ = ring.read(into: held, count: fade)
-                    ring.discard(trim - fade)
-                    read = ring.read(into: output, count: frames)
-                    let blend = min(fade, read)
-                    for index in 0..<blend {
-                        let weight = Float(index + 1) / Float(blend + 1)
-                        output[index] = held[index] * (1 - weight) + output[index] * weight
-                    }
-                    trim = 0
-                } else {
-                    if trim <= fade { trim = 0 }
-                    read = ring.read(into: output, count: frames)
-                }
-            }
-            if rising > 0 {
-                // Fade in after a start or a gap.
-                let count = min(rising, read)
-                for index in 0..<count { output[index] *= Float(fade - rising + index + 1) / Float(fade) }
-                rising -= count
-            }
-            if read < frames {
-                // Ran dry: fade out what's left instead of cutting to silence.
-                let tail = min(32, read)
-                for index in 0..<tail { output[read - tail + index] *= Float(tail - index) / Float(tail + 1) }
-                output.advanced(by: read).update(repeating: 0, count: frames - read)
-                if primed && receiving {
-                    // The Wi‑Fi is bumpier than the target allowed for.
-                    target = min(target + packet * 2, packet * 8)
-                    calm = 0
-                }
-                primed = false
-            }
-            if receiving {
-                heard += frames
-                if heard >= Int(RoomPacket.sampleRate / 2) {
-                    // Every half second: if sound never dipped below the target, the extra is only delay.
-                    let keep = max(frames + packet / 2, target)
-                    if lowest != .max, lowest > keep + fade { trim = max(trim, lowest - keep) }
-                    calm += 1
-                    if calm >= 20 {
-                        target = max(packet * 2, target - packet / 2)
-                        calm = 0
-                    }
-                    heard = 0
-                    lowest = .max
-                }
-            }
-            if receiving {
-                _ = vocalNoise.process(output, count: frames)
+            if receiving > 1 || blend < 1 {
+                let wanted = 1 / Float(max(1, singing)).squareRoot()
                 for index in 0..<frames {
-                    output[index] = Self.limit(compressor.process(output[index] * Self.micGain))
+                    blend += 0.0004 * (wanted - blend)
+                    output[index] = Self.limit(output[index] * blend)
                 }
             }
             let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
@@ -209,7 +140,7 @@ final class HostAudio {
     }
 
     func setVocalNoiseReduction(_ value: Double) {
-        vocalNoise.setStrength(value)
+        for lane in lanes { lane.noise.setStrength(value) }
     }
 
     func setEffectAmount(_ value: Double) {
@@ -403,5 +334,130 @@ final class VocalWidener: @unchecked Sendable {
         let newer = history[(written - whole) & Self.mask]
         let older = history[(written - whole - 1) & Self.mask]
         return newer + fraction * (older - newer)
+    }
+}
+
+/// One mic's way in: its own buffer that holds as little as its Wi‑Fi allows (at least 10 ms, more after a gap,
+/// less again after a calm stretch), its own cleanup and compressor, and a gate that turns it down while it's
+/// quiet and another mic is singing, so two phones don't pick up the room twice.
+/// The ring and the noise reducer's strength are shared; everything else belongs to the render thread.
+final class MicLane: @unchecked Sendable {
+    static let maxFrames = 4096
+    let ring = AudioRing()
+    let noise = VocalNoiseReducer()
+    /// This lane's sound for the current render pass.
+    let buffer = UnsafeMutablePointer<Float>.allocate(capacity: MicLane.maxFrames)
+    /// Someone is singing into this mic, give or take half a second.
+    private(set) var singing = false
+
+    private static let packet = RoomPacket.voiceSamples
+    private static let fade = 64
+    private let held = UnsafeMutablePointer<Float>.allocate(capacity: MicLane.fade)
+    private var compressor = VocalCompressor()
+    private var primed = false
+    private var wasReceiving = false
+    private var target = MicLane.packet * 3
+    private var lowest = Int.max
+    private var heard = 0
+    private var calm = 0
+    private var trim = 0
+    private var rising = 0
+    private var level: Float = 0
+    private var gate: Float = 1
+    private static let levelFall = exp(-1 / (0.45 * Float(RoomPacket.sampleRate)))
+    private static let gateStep: Float = 1 / (0.03 * Float(RoomPacket.sampleRate))
+
+    init() {
+        buffer.initialize(repeating: 0, count: Self.maxFrames)
+        held.initialize(repeating: 0, count: Self.fade)
+    }
+
+    /// Fills `buffer` with this mic's next `frames`. False when it has nothing to add.
+    func render(_ requested: Int, gated: Bool) -> Bool {
+        let frames = min(requested, Self.maxFrames)
+        let packet = Self.packet, fade = Self.fade
+        let receiving = ring.enabled.load(ordering: .acquiring)
+        if !receiving {
+            ring.discard(ring.available)
+            primed = false
+            trim = 0
+            if wasReceiving {
+                noise.reset()
+                compressor.reset()
+                level = 0
+                gate = 1
+                singing = false
+            }
+            wasReceiving = false
+            return false
+        }
+        wasReceiving = true
+        if !primed, ring.available >= target {
+            primed = true
+            rising = fade
+        }
+        // More than three packets past the target: drop back to it.
+        if ring.available > target + packet * 3 { trim = max(trim, ring.available - target) }
+        if primed { lowest = min(lowest, ring.available) }
+        var read = 0
+        if primed {
+            if trim > fade, ring.available >= trim + frames {
+                // Skip ahead, crossfading from where it was into where it lands.
+                _ = ring.read(into: held, count: fade)
+                ring.discard(trim - fade)
+                read = ring.read(into: buffer, count: frames)
+                let blend = min(fade, read)
+                for index in 0..<blend {
+                    let weight = Float(index + 1) / Float(blend + 1)
+                    buffer[index] = held[index] * (1 - weight) + buffer[index] * weight
+                }
+                trim = 0
+            } else {
+                if trim <= fade { trim = 0 }
+                read = ring.read(into: buffer, count: frames)
+            }
+        }
+        if rising > 0 {
+            // Fade in after a start or a gap.
+            let count = min(rising, read)
+            for index in 0..<count { buffer[index] *= Float(fade - rising + index + 1) / Float(fade) }
+            rising -= count
+        }
+        if read < frames {
+            // Ran dry: fade out what's left instead of cutting to silence.
+            let tail = min(32, read)
+            for index in 0..<tail { buffer[read - tail + index] *= Float(tail - index) / Float(tail + 1) }
+            buffer.advanced(by: read).update(repeating: 0, count: frames - read)
+            if primed {
+                // The Wi‑Fi is bumpier than the target allowed for.
+                target = min(target + packet * 2, packet * 8)
+                calm = 0
+            }
+            primed = false
+        }
+        heard += frames
+        if heard >= Int(RoomPacket.sampleRate / 2) {
+            // Every half second: if sound never dipped below the target, the extra is only delay.
+            let keep = max(frames + packet / 2, target)
+            if lowest != .max, lowest > keep + fade { trim = max(trim, lowest - keep) }
+            calm += 1
+            if calm >= 20 {
+                target = max(packet * 2, target - packet / 2)
+                calm = 0
+            }
+            heard = 0
+            lowest = .max
+        }
+        _ = noise.process(buffer, count: frames)
+        for index in 0..<frames {
+            let sample = HostAudio.limit(compressor.process(buffer[index] * HostAudio.micGain))
+            level = max(abs(sample), level * Self.levelFall)
+            // Quiet while another mic is on: down to about a quarter, smoothly.
+            let wanted: Float = !gated || level > 0.03 ? 1 : 0.25
+            gate += max(-Self.gateStep, min(Self.gateStep, wanted - gate))
+            buffer[index] = sample * gate
+        }
+        singing = level > 0.03
+        return true
     }
 }

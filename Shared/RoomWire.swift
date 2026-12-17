@@ -46,6 +46,22 @@ struct RoomTicket {
     }
 }
 
+/// What a phone or iPad says when it joins: which device it is, so it gets the same mic number back.
+struct RoomHello: Codable, Equatable {
+    /// Made once on the device and kept.
+    let device: String
+    /// "iPhone" or "iPad".
+    let name: String
+}
+
+/// The Mac's answer to a hello and to every heartbeat: which mic this device is, and how many are in the room.
+struct RoomWelcome: Codable, Equatable {
+    /// 1 to `maxMics`.
+    let mic: Int
+    let mics: Int
+    static let maxMics = 4
+}
+
 struct RoomPacket {
     enum Kind: UInt8 {
         case hello = 1, welcome, busy, heartbeat, voice, leave, mixerSnapshot, mixerPatch, songCommand, songQueuePage,
@@ -116,7 +132,7 @@ struct RoomPacket {
             guard let patch else { return nil }
             bytes.append(patch.mask)
             bytes.append(contentsOf: patch.levels.bytes)
-        case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
+        case .hello, .welcome, .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
             guard let songPayload, !songPayload.isEmpty, songPayload.count <= Self.samplesPerPacket * 2 else { return nil }
             bytes.append(songPayload)
         default:
@@ -139,7 +155,7 @@ struct RoomPacket {
             guard bodySize > 0, bodySize % 2 == 0, bodySize <= samplesPerPacket * 2 else { return nil }
         case .mixerSnapshot: bodySize = 4 + mixerSize
         case .mixerPatch: bodySize = 1 + mixerSize
-        case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
+        case .hello, .welcome, .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
             bodySize = payload.count - headerSize
             guard bodySize > 0 else { return nil }
         default: bodySize = 0
@@ -159,7 +175,7 @@ struct RoomPacket {
                 guard sequence != 0, let levels = MixerLevels(bytes: Array(raw.suffix(mixerSize))),
                       let patch = MixerPatch(levels: levels, mask: raw[headerSize]) else { return nil }
                 return RoomPacket(patch: patch, session: session, sequence: sequence)
-            case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
+            case .hello, .welcome, .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
                 return RoomPacket(kind, session: session, sequence: sequence,
                                   songPayload: Data(raw.dropFirst(headerSize)))
             default:
