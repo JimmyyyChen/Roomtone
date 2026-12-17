@@ -65,7 +65,7 @@ final class MicClient: ObservableObject {
     private var heartbeat: Timer?
     private var timeout: DispatchWorkItem?
     private var microphone: MicCapture?
-    private var packetTimer: DispatchSourceTimer?
+    private var packetTimer: DispatchSourceProtocol?
     private var attempt = UUID()
     private var session: UInt64 = 0
     private var sequence = VoiceSequence()
@@ -468,15 +468,16 @@ final class MicClient: ObservableObject {
 
     private func startCapture() throws {
         guard let ticket, let connection else { return }
-        let capture = try MicCapture()
+        let sendQueue = DispatchQueue(label: "roomtone.mic.send", qos: .userInteractive)
+        let capture = try MicCapture(sendQueue: sendQueue)
         microphone = capture
         let ring = capture.ring
         let inputCount = capture.framesPerPacket
         let session = session
         let attempt = attempt
         let sender = VoiceSender(connection: connection, key: ticket.key, session: session, inputCount: inputCount, sequence: sequence)
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "roomtone.mic.send", qos: .userInteractive))
-        timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
+        // Sends as soon as the mic hands over sound, instead of checking on a clock.
+        let timer = capture.arrived
         timer.setEventHandler { [weak self] in
             if let level = sender.drain(ring) {
                 Task { @MainActor in

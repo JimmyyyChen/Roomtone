@@ -13,7 +13,7 @@ final class VoiceSender: @unchecked Sendable {
     private let key: SymmetricKey
     private let session: UInt64
     private var input: [Float]
-    private var packet = [Int16](repeating: 0, count: RoomPacket.samplesPerPacket)
+    private var packet = [Int16](repeating: 0, count: RoomPacket.voiceSamples)
     private let sequence: VoiceSequence
     private var lastMeter = 0.0
 

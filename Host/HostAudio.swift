@@ -37,6 +37,13 @@ final class HostAudio {
         var compressor = VocalCompressor()
         var primed = false
         var wasReceiving = false
+        // How much sound to hold before playing: as little as the Wi‑Fi allows. It grows by 5 ms after a gap
+        // and shrinks again after a calm stretch, so a steady network gets about 5–10 ms here.
+        let packet = RoomPacket.voiceSamples
+        var target = packet * 2
+        var lowest = Int.max
+        var heard = 0
+        var calm = 0
         source = AVAudioSourceNode(format: format) { isSilence, _, frameCount, audio in
             let buffers = UnsafeMutableAudioBufferListPointer(audio)
             guard let output = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return 0 }
@@ -49,17 +56,42 @@ final class HostAudio {
                     vocalNoise.reset()
                     compressor.reset()
                 }
-            } else if ring.available >= RoomPacket.samplesPerPacket * 2 {
+            } else if ring.available >= target {
                 primed = true
             }
             wasReceiving = receiving
-            if ring.available > RoomPacket.samplesPerPacket * 6 {
-                ring.discard(ring.available - RoomPacket.samplesPerPacket * 2)
+            // More than three packets past the target: drop back to the target at once.
+            if ring.available > target + packet * 3 {
+                ring.discard(ring.available - target)
             }
+            if primed { lowest = min(lowest, ring.available) }
             let read = primed ? ring.read(into: output, count: frames) : 0
             if read < frames {
                 output.advanced(by: read).update(repeating: 0, count: frames - read)
+                if primed && receiving {
+                    // Ran dry: the Wi‑Fi is bumpier than the target allowed for.
+                    target = min(target + packet, packet * 8)
+                    calm = 0
+                }
                 primed = false
+            }
+            if receiving {
+                heard += frames
+                if heard >= Int(RoomPacket.sampleRate / 2) {
+                    // Every half second: if sound never dipped near empty, some of what's held is only delay.
+                    // Keep enough for one render pass plus half the target, so trimming never makes it run dry.
+                    let keep = max(frames + packet / 4, target / 2)
+                    if lowest != .max, lowest > keep {
+                        ring.discard(min(lowest - keep, ring.available))
+                    }
+                    calm += 1
+                    if calm >= 10 {
+                        target = max(packet, target - packet / 2)
+                        calm = 0
+                    }
+                    heard = 0
+                    lowest = .max
+                }
             }
             if receiving {
                 _ = vocalNoise.process(output, count: frames)
@@ -115,7 +147,18 @@ final class HostAudio {
     }
 
     func start() throws {
-        if !engine.isRunning { try engine.start() }
+        if !engine.isRunning {
+            Self.useSmallOutputBuffer(engine)
+            try engine.start()
+        }
+    }
+
+    /// Asks the speakers for 128-frame buffers (about 2.7 ms) instead of the usual 512, so the voice comes out sooner.
+    private static func useSmallOutputBuffer(_ engine: AVAudioEngine) {
+        guard let unit = engine.outputNode.audioUnit else { return }
+        var frames: UInt32 = 128
+        AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0,
+                             &frames, UInt32(MemoryLayout<UInt32>.size))
     }
 
     var isRunning: Bool { engine.isRunning }

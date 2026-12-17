@@ -61,7 +61,10 @@ struct RoomPacket {
     }
 
     static let sampleRate = 48_000.0
+    /// The most samples one packet carries (10 ms). Voice goes out in 5 ms packets, which old Macs also accept.
     static let samplesPerPacket = 480
+    /// Samples in one voice packet the phone sends now: 5 ms, for less delay.
+    static let voiceSamples = 240
     private static let headerSize = 13
 
     let kind: Kind
@@ -130,7 +133,10 @@ struct RoomPacket {
         let mixerSize = MixerControl.allCases.count
         let bodySize: Int
         switch kind {
-        case .voice: bodySize = samplesPerPacket * 2
+        case .voice:
+            // Any whole number of samples up to 10 ms, so 5 ms packets and older 10 ms ones both work.
+            bodySize = payload.count - headerSize
+            guard bodySize > 0, bodySize % 2 == 0, bodySize <= samplesPerPacket * 2 else { return nil }
         case .mixerSnapshot: bodySize = 4 + mixerSize
         case .mixerPatch: bodySize = 1 + mixerSize
         case .songCommand, .songQueuePage, .songLibraryPage, .playerState, .lyricsPage, .favoritesPage, .cheersState:
