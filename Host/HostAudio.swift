@@ -37,13 +37,18 @@ final class HostAudio {
         var compressor = VocalCompressor()
         var primed = false
         var wasReceiving = false
-        // How much sound to hold before playing: as little as the Wi‑Fi allows. It grows by 5 ms after a gap
-        // and shrinks again after a calm stretch, so a steady network gets about 5–10 ms here.
+        // How much sound to hold before playing: as little as the Wi‑Fi allows, at least 10 ms. It grows after a gap
+        // and shrinks again after a calm stretch. Dropping extra sound and running dry are both faded, so neither pops.
         let packet = RoomPacket.voiceSamples
-        var target = packet * 2
+        let fade = 64
+        let held = UnsafeMutablePointer<Float>.allocate(capacity: fade)
+        held.initialize(repeating: 0, count: fade)
+        var target = packet * 3
         var lowest = Int.max
         var heard = 0
         var calm = 0
+        var trim = 0
+        var rising = 0
         source = AVAudioSourceNode(format: format) { isSilence, _, frameCount, audio in
             let buffers = UnsafeMutableAudioBufferListPointer(audio)
             guard let output = buffers.first?.mData?.assumingMemoryBound(to: Float.self) else { return 0 }
@@ -52,25 +57,51 @@ final class HostAudio {
             if !receiving {
                 ring.discard(ring.available)
                 primed = false
+                trim = 0
                 if wasReceiving {
                     vocalNoise.reset()
                     compressor.reset()
                 }
-            } else if ring.available >= target {
+            } else if !primed, ring.available >= target {
                 primed = true
+                rising = fade
             }
             wasReceiving = receiving
-            // More than three packets past the target: drop back to the target at once.
-            if ring.available > target + packet * 3 {
-                ring.discard(ring.available - target)
-            }
+            // More than three packets past the target: drop back to it.
+            if ring.available > target + packet * 3 { trim = max(trim, ring.available - target) }
             if primed { lowest = min(lowest, ring.available) }
-            let read = primed ? ring.read(into: output, count: frames) : 0
+            var read = 0
+            if primed {
+                if trim > fade, ring.available >= trim + frames {
+                    // Skip ahead, crossfading from where it was into where it lands.
+                    _ = ring.read(into: held, count: fade)
+                    ring.discard(trim - fade)
+                    read = ring.read(into: output, count: frames)
+                    let blend = min(fade, read)
+                    for index in 0..<blend {
+                        let weight = Float(index + 1) / Float(blend + 1)
+                        output[index] = held[index] * (1 - weight) + output[index] * weight
+                    }
+                    trim = 0
+                } else {
+                    if trim <= fade { trim = 0 }
+                    read = ring.read(into: output, count: frames)
+                }
+            }
+            if rising > 0 {
+                // Fade in after a start or a gap.
+                let count = min(rising, read)
+                for index in 0..<count { output[index] *= Float(fade - rising + index + 1) / Float(fade) }
+                rising -= count
+            }
             if read < frames {
+                // Ran dry: fade out what's left instead of cutting to silence.
+                let tail = min(32, read)
+                for index in 0..<tail { output[read - tail + index] *= Float(tail - index) / Float(tail + 1) }
                 output.advanced(by: read).update(repeating: 0, count: frames - read)
                 if primed && receiving {
-                    // Ran dry: the Wi‑Fi is bumpier than the target allowed for.
-                    target = min(target + packet, packet * 8)
+                    // The Wi‑Fi is bumpier than the target allowed for.
+                    target = min(target + packet * 2, packet * 8)
                     calm = 0
                 }
                 primed = false
@@ -78,15 +109,12 @@ final class HostAudio {
             if receiving {
                 heard += frames
                 if heard >= Int(RoomPacket.sampleRate / 2) {
-                    // Every half second: if sound never dipped near empty, some of what's held is only delay.
-                    // Keep enough for one render pass plus half the target, so trimming never makes it run dry.
-                    let keep = max(frames + packet / 4, target / 2)
-                    if lowest != .max, lowest > keep {
-                        ring.discard(min(lowest - keep, ring.available))
-                    }
+                    // Every half second: if sound never dipped below the target, the extra is only delay.
+                    let keep = max(frames + packet / 2, target)
+                    if lowest != .max, lowest > keep + fade { trim = max(trim, lowest - keep) }
                     calm += 1
-                    if calm >= 10 {
-                        target = max(packet, target - packet / 2)
+                    if calm >= 20 {
+                        target = max(packet * 2, target - packet / 2)
                         calm = 0
                     }
                     heard = 0
